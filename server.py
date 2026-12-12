@@ -101,22 +101,30 @@ def start_alpha_collect_async():
     if not ALPHA_LOCK.acquire(blocking=False):
         return False, "上一轮采集还没跑完"
     ALPHA_COLLECT.update({"state": "running", "msg": "正在从币安拉取…",
-                          "page": 0, "pages": 0, "fetched": 0, "result": None})
+                          "page": 0, "pages": 0, "fetched": 0, "new": None, "result": None})
 
     def on_page(p):
         ALPHA_COLLECT.update({"page": p.get("page") or 0,
                               "pages": p.get("pages") or 0,
-                              "fetched": p.get("fetched") or 0})
+                              "fetched": p.get("fetched") or 0,
+                              "new": p.get("new")})
 
     def job():
         try:
             import alphaairdrop
-            r = alphaairdrop.collect(on_page=on_page)
-            ALPHA_COLLECT.update({
-                "state": "ok", "at": time.time(), "result": r,
-                "msg": (f"采集 {r['periods']} 期 / {r['rows']} 行（{r['fetched']} 条配置，"
-                        f"盲盒按币拆行）· 新增 {r['added']} 期 · 变更 {r['changed']} 期"),
-            })
+            # 页面【采集】走增量：只补库里没有的期号，翻到已知期号就停（通常 1~2 页）
+            r = alphaairdrop.collect(on_page=on_page, incremental=True)
+            if r.get("mode") == "incremental":
+                if r["added"]:
+                    msg = (f"增量采集 {r['pages']} 页（{r['fetched']} 条）· 新增 {r['added']} 期 / "
+                           f"{r['rows']} 行 · 现共 {r['periods']} 期（最新 {r['latestSeq']}）")
+                else:
+                    msg = (f"增量采集 {r['pages']} 页（{r['fetched']} 条）· 没有新期号，"
+                           f"库内仍 {r['periods']} 期（最新 {r['latestSeq']}）")
+            else:
+                msg = (f"采集 {r['periods']} 期 / {r['rows']} 行（{r['fetched']} 条配置，"
+                       f"盲盒按币拆行）· 新增 {r['added']} 期 · 变更 {r['changed']} 期")
+            ALPHA_COLLECT.update({"state": "ok", "at": time.time(), "result": r, "msg": msg})
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             ALPHA_COLLECT.update({"state": "error", "at": time.time(), "msg": str(e)[:200]})

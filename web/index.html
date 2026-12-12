@@ -647,7 +647,7 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
       <div class="page-actions">
         <span class="upd" id="alphaUpdated">—</span>
         <button id="btnAlphaCollect" class="primary"
-                title="从币安 query-alpha-airdrop 接口拉取最新数据，整表覆盖写入数据库">采集</button>
+                title="增量采集：只拉库里还没有的期号（翻到已知期号就停，通常 1~2 页）">采集</button>
         <button id="btnAlphaRefresh">刷新</button>
       </div>
     </div>
@@ -691,7 +691,8 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
 
     <footer>
       数据来自币安官方 <b>query-alpha-airdrop</b> 接口，存放在本机 MySQL 的 <b>crypto_radar.alpha_airdrop</b> 表。<br>
-      点右上角【<b>采集</b>】会重新拉接口全量快照并整表覆盖写库（约 3~6 秒），完成后自动刷新列表。<br>
+      点右上角【<b>采集</b>】走<b>增量</b>：只拉库里还没有的期号，翻到已知期号就停（通常 1~2 页，不到 1 秒），
+      不会整表覆盖；要清理下架活动或补更早期号，用命令行 <span style="font-family:ui-monospace,Menlo,monospace">python3 alphaairdrop.py collect</span> 跑全量。<br>
       普通空投一期一行；<b>盲盒（activityType=box）一期含多个币种，按币种拆成多行</b>，项目名后带「盲盒」标记。<br>
       每人数量为 level0 基础档，鼠标悬停可看 level0/level1/level2 三档明细；总额度是该币种各档配额合计。<br>
       <b>alphaId 是项目编号不是期号</b>；<b>合约地址是项目代币合约，不是空投发放方</b>。除采集外本页只读。
@@ -1797,14 +1798,17 @@ function setAlphaCollectUI(st){
   if (st && st.state === 'running'){
     alphaCollecting = true;
     b.disabled = true;
-    b.textContent = st.pages ? `采集中 ${st.page || 0}/${st.pages}` : '采集中…';
+    // 增量只翻 1~2 页，显示「第 N 页 · 新 M 期」比「N/64」有意义
+    b.textContent = st.new != null
+      ? `采集中 第${st.page || 0}页 · 新${st.new}期`
+      : (st.pages ? `采集中 ${st.page || 0}/${st.pages}` : '采集中…');
   } else {
     alphaCollecting = false;
     b.disabled = alphaCanWrite === false;
     b.textContent = '采集';
     b.title = alphaCanWrite === false
       ? '采集只允许在运行服务的本机或同一局域网发起'
-      : '从币安 query-alpha-airdrop 接口拉取最新数据，整表覆盖写入数据库';
+      : '增量采集：只拉库里还没有的期号（翻到已知期号就停，通常 1~2 页）';
   }
 }
 
@@ -1853,10 +1857,18 @@ function pollAlphaCollect(){
     setAlphaCollectUI(st);
     if (st.state === 'ok'){
       const res = st.result || {};
-      let m = res.periods ? `采集完成：${res.periods} 期 / ${res.rows || 0} 行`
-                          : `采集完成：${res.rows || 0} 行`;
-      if (res.added) m += ` · 新增 ${res.added} 期`;
-      if (res.changed) m += ` · 变更 ${res.changed} 期`;
+      let m;
+      if (res.mode === 'incremental'){
+        // 增量：说不说「没有新期号」比说「完成」有用得多
+        m = res.added
+          ? `增量采集 ${res.pages || 1} 页：新增 ${res.added} 期 / ${res.rows || 0} 行 · 现共 ${res.periods} 期`
+          : `增量采集 ${res.pages || 1} 页：没有新期号 · 现共 ${res.periods} 期`;
+      } else {
+        m = res.periods ? `采集完成：${res.periods} 期 / ${res.rows || 0} 行`
+                        : `采集完成：${res.rows || 0} 行`;
+        if (res.added) m += ` · 新增 ${res.added} 期`;
+        if (res.changed) m += ` · 变更 ${res.changed} 期`;
+      }
       if (res.csvNote) m += `（${res.csvNote}）`;
       toast(m);
       loadAlpha();

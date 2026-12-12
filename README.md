@@ -255,7 +255,7 @@ Sorsa 成功时**只用 X、不混源**（阈值是按单一语料标的，混�
 | DELETE | `/api/watchlist/<id>` | 删除；404=不存在 |
 | GET | `/api/alpha` | Alpha 空投全部活动（只读）。可选 `?q=关键词`（项目名/代币符号/合约地址/alphaId 模糊匹配，**纯数字按期号精确命中**）、`?chain=BSC`；返回 `rows` / `count` / `summary`（含 `total` 行数、`periods` 期数、`latestSeq` 最新期号、`boxPeriods` 盲盒期数、`boxRows` 盲盒行数）/ `chains` / `collect` / `canWrite` / `db` |
 | GET | `/api/alpha/collect` | 采集进度（给页面轮询用，不重拉数据）：`{state:{state,page,pages,fetched,msg,result}}` |
-| POST | `/api/alpha/collect` | 触发采集（后台线程）：202=已开始，429=上一轮还没跑完，403=非本机 |
+| POST | `/api/alpha/collect` | 触发一次**增量**采集（只补库里没有的期号，翻到已知期号就停；后台线程）：202=已开始，429=上一轮还没跑完，403=来源既非本机也非局域网 |
 
 `config.DB` 支持环境变量 `RADAR_DB` 覆盖，方便拿临时库做回归：
 
@@ -344,7 +344,8 @@ Content-Type: application/json
 再由 `alphaairdrop.py` 灌进 MySQL 的 `crypto_radar.alpha_airdrop`。
 
 ```bash
-python3 alphaairdrop.py collect  # 调接口拉最新数据 → 整表覆盖写库，并回写 CSV（页面【采集】按钮就是它）
+python3 alphaairdrop.py collect-new  # 增量：只补库里没有的期号（页面【采集】按钮走这条，通常 1~2 页 / <1 秒）
+python3 alphaairdrop.py collect      # 全量：整表覆盖写库 + 回写 CSV（清理下架活动、补历史缺口时用）
 python3 alphaairdrop.py import   # 建表 + 用本地 CSV 全量导入（幂等，重复跑结果一致）
 python3 alphaairdrop.py drop     # 删表（改了表结构才用，会丢数据）
 ```
@@ -429,19 +430,29 @@ python3 alphaairdrop.py drop     # 删表（改了表结构才用，会丢数据
 - **为什么本地筛而不走 SQL**：408 行一次拉完约 210 KB，本地 `filter` 是微秒级；走接口每敲一个字要
   往返一次、还要防抖排队，体验反而差。接口的 `?q=` / `?chain=` 仍然保留，供脚本和将来数据量变大时用。
 
-### 页面上的【采集】按钮
+### 页面上的【采集】按钮（增量）
 
-右上角「采集」走 `POST /api/alpha/collect` → 后台线程调 `alphaairdrop.collect()`：
+右上角「采集」走 `POST /api/alpha/collect` → 后台线程调 `alphaairdrop.collect(incremental=True)`，
+**只补库里还没有的期号，不整表替换、不删任何行**：
 
-1. 先拉第 1 页拿 `pageInfo.total`，算出总页数；
-2. 剩余页用线程池 **6 并发**拉（接口每页固定 6 条，串行要 24 秒，并发后约 **3~6 秒**）；
-3. 一个事务内 `DELETE` + 批量 `INSERT` 整表替换 —— 接口本来就返回全量历史，而盲盒展开后同一期号有
-   多行、upsert 的命中规则会变复杂；整表替换保证「库 == 接口快照」，点多少次结果都一样；
-4. 成功后回写 `data/alpha_airdrop_contracts.csv`（原子替换），让文件、库、接口三者一致；
-5. 返回 `added` / `changed` / `removed` 三个数字（对比采集前的旧快照算出，按**期号**去重计数）。
+1. `db_seqs()` 取库内已有期号集合与最大期号（现在 383 期 / 最大 401）；
+2. `fetch_new()` 从第 1 页往后翻，扫完一页算一次「有没有新期号」。接口每页固定 6 条、大致按新→旧排，
+   所以正常情况**第 1 页就全是已知期号、翻 1 页即收工**（约 0.4~0.5 秒）；
+   有新期时第 1 页出现新期号，第 2 页确认没有更多才停（约 0.7 秒），比全量 64 页的 3~6 秒快一个量级；
+3. 停止条件是**双保险**：整页都是已知期号 **且** 这页最大期号 ≤ 库内最大期号。
+   只判断前者不够——接口顺序偶尔不严格倒序，会把新期号排到后面；
+4. 只把新期号对应的配置转成行（盲盒照旧按币拆行），`INSERT ... ON DUPLICATE KEY UPDATE`
+   写入（唯一键 `uk_seq_addr` 兜底，重复点也不会插出重复行）；落在同页的已知期号会被顺手刷新；
+5. 有新增时从库里整表导出、原子重写 `data/alpha_airdrop_contracts.csv`，保证「文件 == 库」；
+6. 返回 `mode=incremental` / `pages` / `added` / `rows` / `periods` / `latestSeq`。
+
+增量的三个已知取舍（都靠全量 `python3 alphaairdrop.py collect` 兜底）：
+**① 下架/消失的活动不会被删；② 期号比库内最大值更小的历史补录抓不到；③ 已知期号的字段变化只在落在翻到的那几页时才刷新。**
 
 页面每 1 秒轮询 `GET /api/alpha/collect`（独立端点，**不重拉 408 行数据**，页码和筛选都不会被冲掉），
-按钮上实时显示「采集中 12/64」，完成后 toast「采集完成：383 期 / 408 行 · 新增 2 期」并自动刷新列表。
+按钮上实时显示「采集中 第1页 · 新2期」（增量不显示 `N/64`，那个总页数对增量没意义），
+完成后 toast「增量采集 1 页：新增 2 期 / 2 行 · 现共 385 期」并自动刷新列表。
+没有新期号时 toast「增量采集 1 页：没有新期号 · 现共 383 期」——比笼统的「采集完成」有用。
 采集对本机与同一局域网开放（`canWrite=false` 时按钮置灰并在顶部显示只读提示条），且同一时刻只允许一轮（429）。
 
 ---
@@ -546,6 +557,16 @@ CoinGlass 网页比 Coinucation 早一个交易日。`server.main()`（`radar.py
   增改删仍然全部走二次确认（弹窗按「旧 → 新」对比重点状态）。
   **注意**：查询和重点筛选都在 SQL 侧完成，不要退化成前端过滤——前端只拿到 LIMIT 500 的窗口，
   在库里过滤才是准的。`status`/`focused` 在 `PUT` 里都是「不传＝不改」，别写成默认 0。
+- 2026-12-13 页面【采集】改成增量：原先点一次就翻 64 页整表 DELETE+INSERT（3~6 秒），现在只补库里没有的期号。
+  `db_seqs()` 取库内期号集合/最大值 → `fetch_new()` 从第 1 页往后翻，扫完一页判断「整页已知且不比库内新」就停，
+  正常情况 1 页 0.4~0.5 秒；有新期时第 2 页确认后才停，0.7 秒。写入用 `INSERT ... ON DUPLICATE KEY UPDATE`
+  （唯一键 `uk_seq_addr` 兜底），不再 DELETE 全表。有新增时从库整表导出重建 CSV（`_csv_cell` 补 `Decimal→float`
+  转换，否则 DECIMAL 的 4 位小数会让「重建的 CSV」和「接口快照的 CSV」逐字节不同；实测 408 行零差异）。
+  **增量抓不到的东西**：下架活动不删、更小期号的历史补录看不到、已知期号字段变化只在翻到那几页时刷新——
+  这三种情况跑 `python3 alphaairdrop.py collect`（全量，仍是整表替换）。CLI 新增 `collect-new`，
+  页面按钮文案改成「采集中 第N页 · 新M期」，完成 toast 会明确说「没有新期号」。
+  **实测**：删掉 401 期后点采集 → 翻 2 页、`addedSeqs=[401]`、407→408 行、CSV 与删前逐字节一致。
+  **改 `alphaairdrop.py` / `server.py` 需重启服务，前端刷新即可。**
 - 2026-12-13 手机端能操作了 + 手机浏览器适配：① 根因是写操作闸门只认 127.0.0.1，
   手机经 `http://192.168.x.x:9811` 进来时源地址是私网 IP，`POST` 一律 403、按钮只是变灰（手机端侧栏状态灯又隐藏），
   表现就是「所有功能都点不了」。现在 `_can_write` = 本机 ∪ 私网（`config.TRUST_LAN=True`）∪ `REMOTE_WRITE`，

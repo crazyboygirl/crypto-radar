@@ -30,6 +30,7 @@
 
 import csv
 import datetime
+import decimal
 import json
 import math
 import re
@@ -502,6 +503,10 @@ def _csv_cell(v):
         return ""
     if isinstance(v, datetime.datetime):
         return v.strftime("%Y-%m-%d %H:%M:%S")
+    # 从库里导出时 DECIMAL 会带回 4 位小数（245.00 / 172.0000），而接口给的是 float。
+    # 统一走 float 再 str，才能保证「从库重建的 CSV」和「接口快照的 CSV」逐字节一致。
+    if isinstance(v, decimal.Decimal):
+        return str(float(v))
     # 数值沿用 str(float)（245.0 而不是 245），与历史快照写法保持一致性
     return str(v)
 
@@ -549,13 +554,177 @@ def _sig(row):
                    row[13], row[14], row[15], row[16], row[17])
 
 
-def collect(on_page=None, timeout=25, workers=6, update_csv=True):
-    """从币安接口拉全量 → 整表替换写库。
+def _cfg_seq(c):
+    """接口单条配置的「真实期号」。盲盒顶层 configSequence 常是 0/null，
+    真期号在 boxConfigInfo.baseInfo.configSequence 里（与 _expand_box 口径一致）。"""
+    seq = _api_int(c.get("configSequence"))
+    if seq:
+        return seq
+    bi = ((c.get("boxConfigInfo") or {}).get("baseInfo") or {})
+    return _api_int(bi.get("configSequence"))
 
-    为什么是整表替换而不是 upsert：接口本来就返回全量历史，而早期 19 条活动没有
+
+def fetch_new(known_seqs, known_max, timeout=25, max_pages=API_MAX_PAGES, on_page=None):
+    """按期号倒序翻页，只翻到「这一页没有新期号且最老期号已不高于库内最大期号」为止。
+
+    接口每页固定 6 条、顺序大致从新到旧，所以增量只要翻前几页：正常情况下第 1 页就有新期，
+    第 2 页开始全是已知期号，一次增量通常 1~2 次请求（约 0.3~0.8 秒），比全量 64 页快两个数量级。
+
+    返回 (新配置列表, 统计)。判定「新」的规则：
+    - 期号不在 `known_seqs` 里 → 新；
+    - 期号取不到（极少数脏数据）→ 不算新，记到 skipped，避免用 NULL 唯一键插出重复行。
+    停止条件用「双保险」：这一页没有任何新期号 **且** 这页最大期号 <= 库内最大期号。
+    只判断前者时，若接口顺序偶尔乱序、把一个新期号排到后面，会误判为「没有新的」提前收工。
+    """
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    out, pages_read, fetched, total, skipped = [], 0, 0, None, 0
+    per = None
+    page = 1
+    while page <= max_pages:
+        cfgs, t = _fetch_page(opener, page, timeout)
+        if t and total is None:
+            total = t
+        if not cfgs:
+            break
+        pages_read += 1
+        fetched += len(cfgs)
+        per = per or len(cfgs)
+        pages_est = min(max_pages, max(1, math.ceil((total or fetched) / per)))
+        seqs = []
+        for c in cfgs:
+            s = _cfg_seq(c)
+            if not s:
+                skipped += 1                  # 期号都取不到，没法判断新旧，不插
+                continue
+            seqs.append(s)
+            if s not in known_seqs:
+                out.append(c)
+        if on_page:                           # 扫完这一页再报，进度里的「新 N 期」才是累计准数
+            on_page({"page": page, "pages": pages_est, "fetched": fetched, "total": total,
+                     "new": len(out)})
+        if all(s in known_seqs for s in seqs) and max(seqs or [0]) <= (known_max or 0):
+            break                              # 整页已知、且不比库内新 → 到头了
+        page += 1
+    return out, {"pages": pages_read, "fetched": fetched, "total": total,
+                 "new": len(out), "skipped": skipped}
+
+
+def db_seqs():
+    """库内已有期号：返回 (期号集合, 最大期号)。"""
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT DISTINCT config_sequence AS s FROM {TABLE} "
+                        f"WHERE config_sequence IS NOT NULL")
+            seqs = {int(r["s"]) for r in cur.fetchall()}
+    finally:
+        conn.close()
+    return seqs, (max(seqs) if seqs else 0)
+
+
+def export_rows():
+    """把整表按 CSV 需要的列顺序取出来（增量采集后要重建 CSV，保证文件 == 库）。"""
+    cols = ", ".join(COLUMNS)
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT {cols} FROM {TABLE} "
+                        f"ORDER BY (config_sequence IS NULL), config_sequence DESC, contract_address")
+            return [tuple(r[c] for c in COLUMNS) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def collect_new(on_page=None, timeout=25, update_csv=True):
+    """**增量采集**：只把库里没有的期号插进来，不整表替换、不删任何行。
+
+    为什么能快：接口每页固定 6 条、大致按「新 → 旧」排，库内最新 401 期时第 1 页就是
+    401/400/399…，翻到「整页都是已知期号」就该收工，通常 1~2 次请求（0.3~0.8 秒），
+    而全量要翻 64 页（3~6 秒）。
+
+    已知的取舍（都靠全量 `python3 alphaairdrop.py collect` 兜底）：
+    - 下架/消失的活动不会被删（增量只增不减）；
+    - 期号比库内最大期号更小的「历史补录」抓不到（分页看过头就停）；
+    - 已知期号的字段变化只有落在翻到的那几页里才会顺手刷新（upsert）。
+    """
+    if not _COLLECT_LOCK.acquire(blocking=False):
+        raise AlphaError("上一轮采集还没跑完")
+    try:
+        known, known_max = db_seqs()
+        cfgs, stat = fetch_new(known, known_max, timeout=timeout, on_page=on_page)
+
+        rows, seen, dupes, new_seqs = [], set(), [], set()
+        for c in cfgs:
+            for row in api_config_to_rows(c):      # 盲盒一条会出多行
+                key = (row[1], row[8])             # (期号, 合约地址) —— 与唯一键 uk_seq_addr 对齐
+                if key[0] is not None:
+                    new_seqs.add(key[0])
+                    if key in seen:
+                        dupes.append(key[0])
+                        continue
+                    seen.add(key)
+                rows.append(row)
+        # 期号大的在前、无期号沉底，同期内按合约地址 —— 与全量采集的落库顺序一致
+        rows.sort(key=lambda r: (r[1] is None, -(r[1] or 0), r[8]))
+
+        ensure_schema()
+        conn = _connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT COUNT(*) AS n FROM {TABLE}")
+                before = cur.fetchone()["n"]
+                if rows:
+                    upd = ", ".join(f"{c}=VALUES({c})" for c in COLUMNS
+                                    if c not in ("config_sequence", "contract_address"))
+                    sql = (f"INSERT INTO {TABLE} ({', '.join(COLUMNS)}) "
+                           f"VALUES ({', '.join(['%s'] * len(COLUMNS))}) "
+                           f"ON DUPLICATE KEY UPDATE {upd}")
+                    conn.begin()
+                    for i in range(0, len(rows), 200):
+                        cur.executemany(sql, rows[i:i + 200])
+                    conn.commit()
+                cur.execute(f"SELECT COUNT(*) AS n FROM {TABLE}")
+                after = cur.fetchone()["n"]
+                cur.execute(f"SELECT COUNT(DISTINCT config_sequence) AS p, "
+                            f"MAX(config_sequence) AS m FROM {TABLE}")
+                agg = cur.fetchone()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+        finally:
+            conn.close()
+
+        csv_note = ""
+        if update_csv and rows:
+            try:
+                # CSV 是全量快照：增量插入后从库里整表导出重建，保证「文件 == 库」
+                write_csv(export_rows())
+            except Exception as e:  # noqa: BLE001
+                csv_note = f"CSV 回写失败：{e}"
+
+        added = sorted(new_seqs, reverse=True)
+        return {"mode": "incremental", "fetched": stat["fetched"], "pages": stat["pages"],
+                "skipped": stat["skipped"], "rows": len(rows),
+                "periods": agg["p"] or 0, "latestSeq": agg["m"] or 0,
+                "added": len(added), "addedSeqs": added[:10],
+                "changed": 0, "removed": 0, "before": before, "after": after,
+                "dupes": sorted(set(dupes)), "csvNote": csv_note, "at": time.time()}
+    finally:
+        _COLLECT_LOCK.release()
+
+
+def collect(on_page=None, timeout=25, workers=6, update_csv=True, incremental=False):
+    """从币安接口拉全量 → 整表替换写库（`incremental=True` 时改走增量，只补新期号）。
+
+    为什么默认是整表替换而不是 upsert：接口本来就返回全量历史，而早期 19 条活动没有
     `config_sequence`，唯一键命中不了，upsert 会越插越多。整表替换保证「库 == 接口快照」，
     点多少次结果都一样，也不会留下上一版才有的下架活动。
     """
+    if incremental:
+        return collect_new(on_page=on_page, timeout=timeout, update_csv=update_csv)
     if not _COLLECT_LOCK.acquire(blocking=False):
         raise AlphaError("上一轮采集还没跑完")
     try:
@@ -855,21 +1024,35 @@ if __name__ == "__main__":
         drop_table()
         print(f"已删除 {DB_NAME}.{TABLE}")
         sys.exit(0)
-    if action == "collect":
+    if action in ("collect", "collect-new"):
+        inc = action == "collect-new"
         def _prog(p):
-            print(f"  第 {p['page']}/{p['pages']} 页 · 累计 {p['fetched']} 条", flush=True)
+            # 增量是「翻到就知道停」，接口总页数（64）没意义，只报第几页和新发现
+            if inc:
+                print(f"  第 {p['page']} 页 · 累计 {p['fetched']} 条 · 新 {p.get('new') or 0} 期",
+                      flush=True)
+            else:
+                print(f"  第 {p['page']}/{p['pages']} 页 · 累计 {p['fetched']} 条", flush=True)
         try:
-            r = collect(on_page=_prog)
+            r = collect(on_page=_prog, incremental=inc)
         except AlphaError as e:
             print(f"采集失败：{e}")
             sys.exit(1)
-        print(f"\n接口 {r['fetched']} 条配置 → {r['periods']} 期 / {r['rows']} 行"
-              f"（表内 {r['before']} → {r['after']} 行，最新期号 {r['latestSeq']}）")
-        print(f"新增 {r['added']} 期 · 变更 {r['changed']} 期 · 消失 {r['removed']} 期")
+        if inc:
+            print(f"\n增量采集：翻了 {r['pages']} 页 / {r['fetched']} 条配置，"
+                  f"新增 {r['added']} 期 → 入库 {r['rows']} 行"
+                  f"（表内 {r['before']} → {r['after']} 行）")
+            print(f"当前共 {r['periods']} 期 · 最新期号 {r['latestSeq']}")
+        else:
+            print(f"\n接口 {r['fetched']} 条配置 → {r['periods']} 期 / {r['rows']} 行"
+                  f"（表内 {r['before']} → {r['after']} 行，最新期号 {r['latestSeq']}）")
+            print(f"新增 {r['added']} 期 · 变更 {r['changed']} 期 · 消失 {r['removed']} 期")
         if r["addedSeqs"]:
             print("新增期号：", ", ".join(str(s) for s in r["addedSeqs"]))
         if r["dupes"]:
             print("接口内重复期号：", ", ".join(str(s) for s in r["dupes"]))
+        if r.get("skipped"):
+            print(f"跳过 {r['skipped']} 条取不到期号的配置（没法判断新旧）")
         if r["csvNote"]:
             print(r["csvNote"])
         sys.exit(0)
