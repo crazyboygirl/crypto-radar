@@ -1,6 +1,7 @@
 # 底部雷达 · Bottom Radar
 
-用五层指标判断「币圈现在能不能抄底」的本地看板。纯 Python 标准库 + 单文件前端，零第三方依赖。
+用五层指标判断「币圈现在能不能抄底」的本地看板。纯 Python 标准库 + 单文件前端。
+**零第三方依赖**（唯一例外：`币圈监控` 的地址表用 `pymysql` 连 MySQL，延迟导入，没装不影响雷达功能）。
 
 **它不会告诉你买点，它的主要作用是在你最想买的时候拦住你。**
 
@@ -68,7 +69,8 @@ crypto-bottom-radar/
 ├── radar.py        命令行入口
 ├── coinglass_etf.py CoinGlass 网页 ETF 抓取（Chrome headless + CDP，无 key）
 ├── start.sh        一键启动
-├── web/index.html  看板（原生 JS + Canvas，左侧导航：币圈雷达〔底部雷达/数字货币〕+ 币圈监控〔空白页〕）
+├── watchlist.py    币圈监控地址表读写（MySQL crypto_radar.monitor_addresses，pymysql 延迟导入）
+├── web/index.html  看板（原生 JS + Canvas，左侧导航：币圈雷达〔底部雷达/数字货币〕+ 币圈监控〔地址表 CRUD〕）
 └── data/           radar.db 与 cache/
 ```
 
@@ -215,12 +217,59 @@ Sorsa 成功时**只用 X、不混源**（阈值是按单一语料标的，混�
 | GET | `/api/history?days=90` | 历史点，每天取最后一次 |
 | GET | `/api/health` | 存活检查，含 `local` / `can_write`（前端据此决定采集按钮是否可用） |
 | POST | `/api/collect` | 触发一次采集（异步；429=上一轮未完成，403=非本机发起） |
+| GET | `/api/watchlist` | 监控地址列表（`rows` / `count` / `db` / `can_write`） |
+| POST | `/api/watchlist` | 新增，JSON `{address, remark, status}`；409=地址重复，400=校验失败 |
+| PUT | `/api/watchlist/<id>` | 修改（同上字段，`status` 可省略＝不改状态）；404=不存在 |
+| DELETE | `/api/watchlist/<id>` | 删除；404=不存在 |
 
 `config.DB` 支持环境变量 `RADAR_DB` 覆盖，方便拿临时库做回归：
 
 ```bash
 RADAR_DB=/tmp/test.db python3 radar.py collect
 ```
+
+---
+
+## 币圈监控（MySQL 地址表）
+
+左侧导航【币圈监控】的落地页，数据存本机 MySQL 的 `crypto_radar.monitor_addresses`。
+
+表结构（每个字段都写了数据库备注，`SHOW FULL COLUMNS FROM monitor_addresses` 可核对）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | BIGINT UNSIGNED AUTO_INCREMENT | 主键，自增 |
+| `address` | VARCHAR(128) NOT NULL | 监控地址，原样保存；`0x` 开头必须是 `0x` + 40 位十六进制；**唯一索引** |
+| `remark` | VARCHAR(255) NOT NULL DEFAULT '' | 备注，可留空 |
+| `status` | TINYINT NOT NULL DEFAULT 1 | 1=启用（参与监控），0=停用 |
+| `created_at` | DATETIME DEFAULT CURRENT_TIMESTAMP | 创建时间，插入时自动写入 |
+| `updated_at` | DATETIME … ON UPDATE CURRENT_TIMESTAMP | 修改时间，**行内字段真的变了**才刷新 |
+
+### 实现要点
+
+- **建表/补列幂等**：`watchlist._ensure_schema()` 每次读写前先 `CREATE TABLE IF NOT EXISTS`，
+  再查 `information_schema.COLUMNS` 决定是否补 `status` 列。新机器、加过字段的老库都能直接用，
+  不需要手工跑 SQL。本次 `status` 就是这样从旧表迁过来的。
+- **地址唯一性大小写不敏感**：表用 `utf8mb4_0900_ai_ci`，`0xAbC…` 与 `0xabc…` 视为同一地址，
+  重复插入返回 409 +「该地址已在监控列表里」。
+- **凭证三级回退**：`WATCH_MYSQL_*` → 项目通用 `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_DEV_USER` /
+  `MYSQL_DEV_PASSWORD` → 解析 `~/.zshrc_secrets`。最后一级是因为服务可能被 cron 或非登录 shell 拉起，
+  那时环境里没有 source 过的变量。错误信息里不带密码。
+- **pymysql 延迟导入**：没装时雷达页照常跑，只有 `/api/watchlist` 返回 503 + `code=nopymysql`，
+  页面提示区显示原因。`pip3 install pymysql` 即可。
+- **写操作与采集同一道闸**：增/改/删只允许本机发起（`REMOTE_WRITE` 可放开），局域网访客只读。
+  前端按 `/api/watchlist.can_write` 禁用按钮。
+- **全部参数化 SQL**（`%s` 占位），不做字符串拼接；用户输入经 `esc()` 转义后才拼进 HTML。
+- **`status` 省略≠清零**：`PUT` 不带 `status` 时不动该列，避免「只改备注」把停用的地址顺手启用。
+
+### 前端交互（二次确认）
+
+点「添加 / 保存修改 / 删除」都**不直接发请求**，先弹确认框：删除用红色按钮、弹窗默认焦点在「取消」、
+不绑定回车键（防连打误删）、点遮罩或 Esc 取消。弹窗里按「旧 → 新」对比展示地址/备注/状态改动，
+确认后才写库，成功后 toast + 重新拉列表。
+
+列表列：`# / 地址 / 备注 / 状态 / 创建时间 / 修改时间 / 操作`。地址**完整展示、不截断**（`word-break`
+换行），窄屏下表格整体横向滚动，不会压成一行一个字。
 
 ---
 
@@ -305,6 +354,18 @@ CoinGlass 网页比 Coinucation 早一个交易日。`server.main()`（`radar.py
   三个**纯展示字段**（读 `raw.eth_ticker`，不参与打分），前端 hero 区 BTC 价格下方加一行 ETH 价格+24h 涨跌。
   `eth_price` 缺失（关 ETH / 接口挂 / 老快照）时整行隐藏。改了 `indicators.py` 需重启 + 重采一轮字段才入库；
   只改 `web/index.html` 刷新即可。
+- 2026-12-13 新增【币圈监控】：MySQL `crypto_radar.monitor_addresses` 监控地址表 + 页面增删改查。
+  字段 `id / address / remark / status / created_at / updated_at`，**每个字段都写了数据库备注**；
+  `address` 唯一索引（`utf8mb4_0900_ai_ci`，大小写不敏感），`status` TINYINT 1=启用 0=停用，
+  `updated_at` 靠 `ON UPDATE CURRENT_TIMESTAMP` 只在值真变时刷新。
+  新增 `watchlist.py`（pymysql 延迟导入 + 凭证三级回退 + 幂等建表补列）与 4 个 API
+  （`GET/POST /api/watchlist`、`PUT/DELETE /api/watchlist/<id>`），写操作与采集同一道本机闸。
+  前端每次写操作都先弹自定义确认框（删除红色、默认焦点在取消、不绑回车），确认后才发请求；
+  用户输入全部 `esc()` 转义，地址完整展示不截断。
+  **踩过两个坑**：① 最初想在 `SET address=…, remark=…, updated_at=IF(address<=>…)` 里判断"值没变
+  就不刷新时间"，但 MySQL 单表 UPDATE 赋值**从左到右求值**，轮到 IF 时 address 已是新值，比较恒真 →
+  `updated_at` 永远不动；删掉那段 IF、直接依赖 `ON UPDATE CURRENT_TIMESTAMP` 才对。② 窄屏下表格
+  不给 `min-width` 会被压成一列单字，改为 `min-width:820px` + 外层 `overflow-x:auto`。
 - 2026-12-12 布局改为左侧导航：左侧 20%（`min-width:186px`）固定侧栏，一级导航两项 ——
   【币圈雷达】（内含【底部雷达】/【数字货币】子标签，位置与内容不变，右上角操作随子标签切换）
   与【币圈监控】（新建空白页，仅占位、未接任何数据源）。路由用 hash：`#radar` / `#stable` / `#monitor`，

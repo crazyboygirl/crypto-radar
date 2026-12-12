@@ -51,6 +51,19 @@ MIME = {
 }
 
 
+# ---------- 币圈监控地址表（MySQL）----------
+def watch_api_error(e):
+    """把 watchlist.WatchError 翻成 (HTTP 状态码, JSON 体)。"""
+    import watchlist
+    if not isinstance(e, watchlist.WatchError):
+        return 500, {"ok": False, "msg": f"内部错误：{e.__class__.__name__}", "code": "error"}
+    status = {
+        "nopymysql": 503, "noconfig": 503, "dbconn": 503,
+        "duplicate": 409, "dbsql": 500, "db": 500,
+    }.get(e.code, 400)
+    return status, {"ok": False, "msg": str(e), "code": e.code}
+
+
 def start_collect_async():
     if not COLLECT_LOCK.acquire(blocking=False):
         return False, "上一轮还没跑完"
@@ -415,6 +428,25 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _can_write(self):
+        """写操作闸门：本机或显式放开 REMOTE_WRITE。"""
+        return _is_local(self.client_address[0]) or bool(config.REMOTE_WRITE)
+
+    def _body(self, limit=64 * 1024):
+        """读 JSON 请求体。非法/超长一律返回 {}，交给业务层报校验错。"""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return {}
+        if n <= 0 or n > limit:
+            return {}
+        raw = self.rfile.read(n)
+        try:
+            d = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return {}
+        return d if isinstance(d, dict) else {}
+
     # ---------- 路由 ----------
     def do_GET(self):
         u = urlparse(self.path)
@@ -449,6 +481,17 @@ class Handler(BaseHTTPRequestHandler):
             d["scheduler"] = dict(STABLE_SCHED)
             d["runs"] = store.stable_count()
             self._json(d)
+            return
+        if p == "/api/watchlist":
+            try:
+                import watchlist
+                rows = watchlist.list_rows()
+                self._json({"ok": True, "rows": rows, "count": len(rows),
+                            "db": watchlist.db_label(),
+                            "can_write": _is_local(self.client_address[0]) or bool(config.REMOTE_WRITE)})
+            except Exception as e:  # noqa: BLE001
+                status, body = watch_api_error(e)
+                self._json(body, status)
             return
         if p == "/api/health":
             local = _is_local(self.client_address[0])
@@ -499,7 +542,70 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg = set_stable_watch(raw in ("1", "true", "on"))
             self._json({"ok": ok, "msg": msg, "watch": STABLE_SCHED["watch"]})
             return
+        if u.path == "/api/watchlist":
+            if not self._can_write():
+                self._json({"ok": False, "msg": "增删改只允许在运行服务的本机发起"}, 403)
+                return
+            body = self._body()
+            try:
+                import watchlist
+                new_id = watchlist.create(body.get("address"), body.get("remark") or "",
+                                          body.get("status"))
+                self._json({"ok": True, "id": new_id, "msg": "已添加"}, 201)
+            except Exception as e:  # noqa: BLE001
+                status, payload = watch_api_error(e)
+                self._json(payload, status)
+            return
         self.send_error(404, "not found")
+
+    # ---------- 监控地址：改 / 删 ----------
+    def _watch_target(self):
+        """/api/watchlist/<id> 取出 id；路径不对返回 None。"""
+        p = urlparse(self.path).path
+        if not p.startswith("/api/watchlist/"):
+            return None
+        tail = p[len("/api/watchlist/"):].strip("/")
+        return int(tail) if tail.isdigit() else None
+
+    def do_PUT(self):
+        rid = self._watch_target()
+        if rid is None:
+            self.send_error(404, "not found")
+            return
+        if not self._can_write():
+            self._json({"ok": False, "msg": "修改只允许在运行服务的本机发起"}, 403)
+            return
+        body = self._body()
+        try:
+            import watchlist
+            n = watchlist.update(rid, body.get("address"), body.get("remark") or "",
+                                 body.get("status"))
+            if not n:
+                self._json({"ok": False, "msg": "记录不存在，可能已被删除", "code": "notfound"}, 404)
+                return
+            self._json({"ok": True, "msg": "已保存"})
+        except Exception as e:  # noqa: BLE001
+            status, payload = watch_api_error(e)
+            self._json(payload, status)
+
+    def do_DELETE(self):
+        rid = self._watch_target()
+        if rid is None:
+            self.send_error(404, "not found")
+            return
+        if not self._can_write():
+            self._json({"ok": False, "msg": "删除只允许在运行服务的本机发起"}, 403)
+            return
+        try:
+            import watchlist
+            n = watchlist.delete(rid)
+            if not n:
+                self._json({"ok": False, "msg": "记录不存在，可能已被删除", "code": "notfound"}, 404)
+                return
+            self._json({"ok": True, "msg": "已删除"})
+        except Exception as e:  # noqa: BLE001
+            status, payload = watch_api_error(e)
+            self._json(payload, status)
 
 
 def main(collect_on_start=False):

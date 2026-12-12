@@ -175,12 +175,67 @@ canvas{width:100%;display:block}
 .subview.active{display:block}
 .mon-line{font-size:11.5px;color:var(--dim);margin-bottom:14px}
 
-/* 空白页占位（币圈监控） */
-.blank{border:1px dashed var(--line);border-radius:var(--radius);background:var(--card2);
-  padding:72px 24px;text-align:center}
-.blank-ico{font-size:26px;color:var(--dim);line-height:1}
-.blank-t{font-size:15px;font-weight:600;margin-top:12px}
-.blank-d{font-size:12px;color:var(--muted);margin-top:9px;line-height:1.9}
+/* 币圈监控：地址表 */
+.wform{display:grid;grid-template-columns:1.1fr 1.3fr 96px auto;gap:10px;align-items:center}
+.winput{
+  width:100%;min-width:0;padding:9px 11px;border:1px solid var(--line);border-radius:8px;
+  background:var(--card2);color:var(--text);font:12.5px/1.5 inherit;transition:.15s;
+}
+.winput:focus{outline:none;border-color:var(--gold);background:var(--card)}
+.winput.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.winput::placeholder{color:var(--dim)}
+.winput:disabled{opacity:.55}
+button.primary{background:var(--text);border-color:var(--text);color:#fff}
+button.primary:hover{background:#000;border-color:#000;color:#fff}
+button.danger{background:var(--bad);border-color:var(--bad);color:#fff}
+button.danger:hover{background:#c81f33;border-color:#c81f33;color:#fff}
+button.sm{padding:4px 10px;font-size:11.5px;border-radius:6px}
+.whint{font-size:11.5px;color:var(--bad);margin-top:9px;min-height:16px;line-height:1.5}
+.whint.ok{color:var(--good)}
+.wform-edit{display:none;align-items:center;gap:9px;flex-wrap:wrap;margin-top:11px;
+  padding-top:11px;border-top:1px dashed var(--line);font-size:11.5px;color:var(--warn)}
+.wform-edit.on{display:flex}
+.wform-edit b{color:var(--text)}
+.wtable-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.wtable{width:100%;min-width:820px;border-collapse:collapse;font-size:12px}
+.wtable th{
+  text-align:left;font-weight:500;color:var(--dim);font-size:11px;letter-spacing:.4px;
+  padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap;
+}
+.wtable td{padding:10px;border-bottom:1px solid #f0f2f5;vertical-align:top}
+.wtable tbody tr:last-child td{border-bottom:none}
+.wtable tbody tr:hover td{background:var(--card2)}
+.wtable tr.editing td{background:rgba(176,120,0,.07)}
+.wtable .idx{color:var(--dim);font-variant-numeric:tabular-nums;width:34px}
+.wtable .addr{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;
+  word-break:break-all;line-height:1.55;max-width:330px;color:var(--text)}
+.wtable .rmk{color:var(--muted);word-break:break-word;max-width:210px}
+.wtable .time{color:var(--dim);font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.wtable .ops{text-align:right;white-space:nowrap}
+.wtable .ops button+button{margin-left:6px}
+.st{display:inline-block;font-size:11px;line-height:1.5;padding:1px 8px;border-radius:5px;
+  white-space:nowrap;border:1px solid transparent}
+.st.on{color:var(--good);background:rgba(10,157,99,.09);border-color:rgba(10,157,99,.25)}
+.st.off{color:var(--na);background:rgba(139,148,163,.12);border-color:rgba(139,148,163,.3)}
+.wcount{display:inline-block;font-size:11px;color:var(--muted);background:var(--card2);
+  border:1px solid var(--line);border-radius:20px;padding:1px 8px;margin-left:7px;
+  vertical-align:1px;font-variant-numeric:tabular-nums}
+
+/* 二次确认弹窗 */
+.mask{position:fixed;inset:0;background:rgba(16,24,40,.38);display:none;
+  align-items:center;justify-content:center;z-index:80;padding:20px}
+.mask.show{display:flex}
+.dlg{width:100%;max-width:430px;background:var(--card);border-radius:14px;overflow:hidden;
+  box-shadow:0 16px 48px rgba(16,24,40,.28);animation:pop .16s ease-out}
+@keyframes pop{from{transform:scale(.97);opacity:.6}to{transform:scale(1);opacity:1}}
+.dlg-h{padding:18px 20px 0;font-size:14px;font-weight:600;line-height:1.5}
+.dlg-b{padding:10px 20px 18px;font-size:12.5px;color:var(--muted);line-height:1.8}
+.dlg-b .k{color:var(--dim);font-size:11px;margin-top:8px}
+.dlg-b .addr{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;
+  color:var(--text);word-break:break-all;line-height:1.55}
+.dlg-b .v{color:var(--text);word-break:break-word}
+.dlg-f{display:flex;justify-content:flex-end;gap:10px;padding:13px 20px;
+  background:var(--card2);border-top:1px solid var(--line)}
 
 /* stablecoin cards */
 .stable-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:14px}
@@ -236,6 +291,7 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
   .nav-item .ni-d{display:none}
   .side-foot{display:none}
   .main{padding:16px 14px 50px}
+  .wform{grid-template-columns:1fr}
   .cols{grid-template-columns:1fr}
   .hero{grid-template-columns:1fr}
   .price{font-size:32px}
@@ -260,7 +316,7 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
       <div class="nav-item" data-view="monitor">
         <span class="ni-ico">◈</span>
         <span class="ni-t">币圈监控</span>
-        <span class="ni-d">监控模块（空白）</span>
+        <span class="ni-d">监控地址表</span>
       </div>
     </nav>
     <div class="side-foot">
@@ -381,23 +437,75 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
     <div class="page-head">
       <div>
         <h2>币圈监控</h2>
-        <div class="page-sub">预留模块 · 尚未接入任何数据</div>
+        <div class="page-sub">监控地址表 · <span id="watchDb">MySQL · crypto_radar.monitor_addresses</span></div>
+      </div>
+      <div class="page-actions">
+        <span class="upd" id="watchUpdated">—</span>
+        <button id="btnWatchRefresh">刷新</button>
       </div>
     </div>
-    <div class="blank">
-      <div class="blank-ico">◈</div>
-      <div class="blank-t">空白页</div>
-      <div class="blank-d">
-        这一栏留给后续的监控模块（异动预警、定时推送、多标的盯盘等）。<br>
-        目前没有任何数据源，也没接后端接口；等确定监控项后再填。
+
+    <div class="panel">
+      <h3>新增监控地址</h3>
+      <div class="sub">0x 地址须为 0x + 40 位十六进制；同一地址不可重复；状态随时可改</div>
+      <div class="wform">
+        <input id="wAddress" class="winput mono" placeholder="监控地址"
+               maxlength="128" autocomplete="off" spellcheck="false">
+        <input id="wRemark" class="winput" placeholder="备注（可选）：巨鲸 A / 项目金库 / 交易所热钱包"
+               maxlength="255" autocomplete="off">
+        <select id="wStatus" class="winput" title="1=启用（参与监控），0=停用">
+          <option value="1">启用</option>
+          <option value="0">停用</option>
+        </select>
+        <button id="btnWatchAdd" class="primary">添加</button>
       </div>
+      <div class="wform-edit" id="wEditBar">
+        <span>正在编辑 <b>#<span id="wEditId">0</span></b>，改完点「保存修改」</span>
+        <button id="btnWatchSave" class="primary">保存修改</button>
+        <button id="btnWatchCancel">取消编辑</button>
+      </div>
+      <div class="whint" id="wHint"></div>
     </div>
+
+    <div class="panel">
+      <h3>监控列表<span class="wcount" id="wCount">0</span></h3>
+      <div class="sub" id="wSub">共 0 条</div>
+      <div class="wtable-wrap">
+        <table class="wtable">
+          <thead>
+            <tr>
+              <th>#</th><th>地址</th><th>备注</th><th>状态</th>
+              <th>创建时间</th><th>修改时间</th><th style="text-align:right">操作</th>
+            </tr>
+          </thead>
+          <tbody id="wBody"></tbody>
+        </table>
+      </div>
+      <div class="empty" id="wEmpty" style="display:none">还没有监控地址，在上面填一条试试</div>
+    </div>
+
+    <footer>
+      数据存放在本机 MySQL 的 <b>crypto_radar.monitor_addresses</b> 表：id / 地址 / 备注 / 状态 / 创建时间 / 修改时间。<br>
+      增、改、删都只允许在运行服务的本机发起；每次操作先弹确认框，确认后才写库。
+    </footer>
   </div><!-- /view-monitor -->
 
   </div><!-- /main-inner -->
   </main>
 </div>
 <div class="toast" id="toast"></div>
+
+<!-- 二次确认弹窗：增/改/删 都必须经过这里 -->
+<div class="mask" id="wMask">
+  <div class="dlg" role="dialog" aria-modal="true">
+    <div class="dlg-h" id="wDlgTitle">确认</div>
+    <div class="dlg-b" id="wDlgBody"></div>
+    <div class="dlg-f">
+      <button id="wDlgNo">取消</button>
+      <button id="wDlgYes" class="primary">确认</button>
+    </div>
+  </div>
+</div>
 
 <script>
 const $ = s => document.querySelector(s);
@@ -724,6 +832,7 @@ function setActiveView(name){
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
   const el = name === 'monitor' ? $('#view-monitor') : $('#view-radar');
   if (el) el.classList.add('active');
+  if (name === 'monitor') loadWatch();     // 切到监控页才拉数据，不拖累雷达页首屏
 }
 
 // 二级：底部雷达 / 数字货币，两个子视图各带自己的右上角操作组
@@ -899,6 +1008,244 @@ $('#swStableWatch').addEventListener('change', async (e) => {
   }finally{
     box.disabled = !CAN_WRITE;
   }
+});
+
+/* ---------- 币圈监控：MySQL 监控地址表 ---------- */
+let watchRows = [];
+let watchLoading = false;
+let watchEditing = null;        // 正在编辑的行 id，null = 新增模式
+let WATCH_WRITE = true;
+
+// 用户输入全部经过转义再拼进 HTML，备注里写 <script> 也不会被执行
+function esc(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g,
+    c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+}
+function wHint(msg, bad){
+  const el = $('#wHint');
+  el.textContent = msg || '';
+  el.className = 'whint' + (msg && !bad ? ' ok' : '');
+}
+const stText = v => (v ? '启用' : '停用');
+const stBadge = v => `<span class="st ${v ? 'on' : 'off'}">${stText(v)}</span>`;
+
+// 二次确认：增/改/删 全部走这里，返回 Promise<boolean>
+function confirmBox({title, body, okText = '确认', danger = false}){
+  return new Promise(resolve => {
+    const mask = $('#wMask'), yes = $('#wDlgYes'), no = $('#wDlgNo');
+    $('#wDlgTitle').textContent = title;
+    $('#wDlgBody').innerHTML = body;
+    yes.textContent = okText;
+    yes.className = danger ? 'danger' : 'primary';
+    mask.classList.add('show');
+    // Esc 或点遮罩 = 取消；不绑定回车，避免连打确认键误删
+    const onKey = e => { if (e.key === 'Escape'){ e.preventDefault(); close(false); } };
+    function close(ok){
+      mask.classList.remove('show');
+      mask.onclick = null; yes.onclick = null; no.onclick = null;
+      document.removeEventListener('keydown', onKey);
+      resolve(ok);
+    }
+    yes.onclick = () => close(true);
+    no.onclick = () => close(false);
+    mask.onclick = e => { if (e.target === mask) close(false); };
+    document.addEventListener('keydown', onKey);
+    setTimeout(() => no.focus(), 30);   // 默认焦点在「取消」
+  });
+}
+
+async function loadWatch(){
+  if (watchLoading) return;
+  watchLoading = true;
+  try{
+    const r = await fetch('/api/watchlist', {cache: 'no-store'});
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.msg || ('HTTP ' + r.status));
+    WATCH_WRITE = !!d.can_write;
+    watchRows = Array.isArray(d.rows) ? d.rows : [];
+    if (d.db) $('#watchDb').textContent = 'MySQL ' + d.db.host + ' · ' + d.db.database + '.' + d.db.table;
+    $('#watchUpdated').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit'});
+    $('#wEmpty').textContent = '还没有监控地址，在上面填一条试试';
+    wHint('');
+    renderWatch();
+  }catch(e){
+    watchRows = [];
+    renderWatch();
+    $('#wEmpty').style.display = 'block';
+    $('#wEmpty').textContent = '读取失败：' + e.message;
+    wHint('读取失败：' + e.message, true);
+  }finally{
+    watchLoading = false;
+  }
+}
+
+function renderWatch(){
+  const body = $('#wBody');
+  $('#wCount').textContent = watchRows.length;
+  $('#wSub').textContent = '共 ' + watchRows.length + ' 条 · 改地址/备注/状态都会刷新「修改时间」';
+  $('#wEmpty').style.display = watchRows.length ? 'none' : 'block';
+  body.innerHTML = watchRows.map((r, i) => `
+    <tr class="${watchEditing === r.id ? 'editing' : ''}">
+      <td class="idx">${i + 1}</td>
+      <td class="addr">${esc(r.address)}</td>
+      <td class="rmk">${r.remark ? esc(r.remark) : '<span style="color:var(--dim)">—</span>'}</td>
+      <td>${stBadge(r.status)}</td>
+      <td class="time">${esc(r.createdAt)}</td>
+      <td class="time">${esc(r.updatedAt)}</td>
+      <td class="ops">
+        <button class="sm" data-act="edit" data-id="${r.id}">编辑</button>
+        <button class="sm" data-act="del" data-id="${r.id}">删除</button>
+      </td>
+    </tr>`).join('');
+  body.querySelectorAll('button[data-act]').forEach(b => {
+    const id = Number(b.dataset.id);
+    b.disabled = !WATCH_WRITE;
+    b.onclick = () => (b.dataset.act === 'edit' ? startEdit(id) : removeRow(id));
+  });
+  const add = $('#btnWatchAdd');
+  add.disabled = !WATCH_WRITE || watchEditing !== null;
+  add.textContent = watchEditing !== null ? '编辑中…' : '添加';
+}
+
+function readForm(){
+  return {
+    address: $('#wAddress').value.trim(),
+    remark: $('#wRemark').value.trim(),
+    status: $('#wStatus').value === '0' ? 0 : 1,
+  };
+}
+function clientCheck(f){
+  if (!f.address) return '请先填地址';
+  if (/\s/.test(f.address)) return '地址里不能有空格或换行';
+  if (f.address.length > 128) return '地址最长 128 个字符';
+  if (/^0x/i.test(f.address) && !/^0x[0-9a-fA-F]{40}$/.test(f.address))
+    return '0x 地址必须是 0x + 40 位十六进制';
+  if (f.remark.length > 255) return '备注最长 255 个字符';
+  return '';
+}
+function formHtml(f, before){
+  const rmk = x => (x ? esc(x) : '（空）');
+  return `<div class="k">地址</div><div class="addr">${esc(f.address)}</div>
+    <div class="k">备注</div><div class="v">${before ? rmk(before.remark) + ' → ' + rmk(f.remark) : rmk(f.remark)}</div>
+    <div class="k">状态</div><div class="v">${before ? stText(before.status) + ' → ' + stText(f.status) : stText(f.status)}</div>`;
+}
+
+async function addRow(){
+  if (!WATCH_WRITE){ wHint('只读模式：写入只能在运行服务的本机发起', true); return; }
+  const f = readForm();
+  const err = clientCheck(f);
+  if (err){ wHint(err, true); return; }
+  if (!await confirmBox({title: '确认添加这条监控地址？', okText: '确认添加', body: formHtml(f)})) return;
+
+  const btn = $('#btnWatchAdd');
+  btn.disabled = true; btn.textContent = '提交中…';
+  try{
+    const r = await fetch('/api/watchlist', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(f),
+    });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.msg || ('HTTP ' + r.status));
+    toast('已添加');
+    $('#wAddress').value = ''; $('#wRemark').value = ''; $('#wStatus').value = '1';
+    await loadWatch();
+    wHint('已添加', false);
+    $('#wAddress').focus();
+  }catch(e){
+    wHint('添加失败：' + e.message, true);
+    toast('添加失败');
+  }finally{
+    btn.disabled = false; btn.textContent = '添加';
+  }
+}
+
+function startEdit(id){
+  const r = watchRows.find(x => x.id === id);
+  if (!r || !WATCH_WRITE) return;
+  watchEditing = id;
+  $('#wAddress').value = r.address;
+  $('#wRemark').value = r.remark || '';
+  $('#wStatus').value = String(r.status);
+  $('#wEditId').textContent = id;
+  $('#wEditBar').classList.add('on');
+  wHint('');
+  renderWatch();
+  $('#wAddress').focus();
+  $('#wAddress').scrollIntoView({behavior: 'smooth', block: 'center'});
+}
+
+function cancelEdit(quiet){
+  watchEditing = null;
+  $('#wEditBar').classList.remove('on');
+  $('#wAddress').value = ''; $('#wRemark').value = ''; $('#wStatus').value = '1';
+  renderWatch();
+  if (!quiet) wHint('');
+}
+
+async function saveEdit(){
+  const before = watchRows.find(x => x.id === watchEditing);
+  if (!before) return cancelEdit(true);
+  const f = readForm();
+  const err = clientCheck(f);
+  if (err){ wHint(err, true); return; }
+  if (f.address === before.address && f.remark === (before.remark || '') && f.status === before.status){
+    wHint('内容没有变化，不需要保存', true); return;
+  }
+  if (!await confirmBox({
+    title: '确认保存对 #' + before.id + ' 的修改？', okText: '确认保存',
+    body: formHtml(f, before),
+  })) return;
+
+  const btn = $('#btnWatchSave');
+  btn.disabled = true; btn.textContent = '保存中…';
+  try{
+    const r = await fetch('/api/watchlist/' + before.id, {
+      method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(f),
+    });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.msg || ('HTTP ' + r.status));
+    cancelEdit(true);
+    await loadWatch();
+    wHint('已保存', false);
+    toast('已保存');
+  }catch(e){
+    wHint('保存失败：' + e.message, true);
+    toast('保存失败');
+  }finally{
+    btn.disabled = false; btn.textContent = '保存修改';
+  }
+}
+
+async function removeRow(id){
+  const r = watchRows.find(x => x.id === id);
+  if (!r || !WATCH_WRITE) return;
+  if (!await confirmBox({
+    title: '确认删除这条监控地址？', okText: '确认删除', danger: true,
+    body: `<div class="k">地址</div><div class="addr">${esc(r.address)}</div>
+      <div class="k">备注</div><div class="v">${r.remark ? esc(r.remark) : '（空）'}</div>
+      <div style="margin-top:10px;color:var(--bad)">删除后不可恢复。</div>`,
+  })) return;
+  try{
+    const res = await fetch('/api/watchlist/' + id, {method: 'DELETE'});
+    const d = await res.json();
+    if (!res.ok || !d.ok) throw new Error(d.msg || ('HTTP ' + res.status));
+    if (watchEditing === id) cancelEdit(true);
+    await loadWatch();
+    wHint('已删除', false);
+    toast('已删除');
+  }catch(e){
+    wHint('删除失败：' + e.message, true);
+    toast('删除失败');
+  }
+}
+
+$('#btnWatchAdd').onclick = addRow;
+$('#btnWatchSave').onclick = saveEdit;
+$('#btnWatchCancel').onclick = () => cancelEdit(false);
+$('#btnWatchRefresh').onclick = () => { wHint(''); loadWatch(); };
+['#wAddress', '#wRemark'].forEach(sel => {
+  $(sel).addEventListener('keydown', e => {
+    if (e.key === 'Enter'){ e.preventDefault(); addRow(); }
+  });
 });
 
 detectWrite().then(() => {
