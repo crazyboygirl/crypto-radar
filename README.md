@@ -1,2 +1,337 @@
-# crypto-radar
-数字货币监控
+# 底部雷达 · Bottom Radar
+
+用五层指标判断「币圈现在能不能抄底」的本地看板。纯 Python 标准库 + 单文件前端，零第三方依赖。
+
+**它不会告诉你买点，它的主要作用是在你最想买的时候拦住你。**
+
+2026-12-04 实测：恐惧贪婪 6、BTC 距 ATH -58%、200 周线下方 22%，三个"抄底指标"全亮；但 OI 逆势 +20%、账户多空比 4.21（80% 账户在做多）、稳定币一周净赎回 → 综合 26 分，结论「不动」。当天 BTC 又跌了 14%。
+
+---
+
+## 快速开始
+
+```bash
+cd ~/zzywork/crypto-bottom-radar
+
+./start.sh                  # 起看板 + 后台采一轮（端口 9811）
+python3 radar.py collect    # 只采一轮，终端打印分数
+python3 radar.py show       # 看上次结果明细
+python3 coinglass_etf.py --collect   # 从 CoinGlass 网页补最新 ETF，再采一轮（手动；服务在内时每天 12:00 会自动补）
+python3 radar.py serve      # 只看板，不采集
+python3 radar.py loop -i 3600   # 常驻，每小时采一次
+python3 radar.py stable         # 抓一轮稳定币价格（USDGO/U/USDC/USD1）
+python3 radar.py stable-loop    # 常驻，每半小时抓一次稳定币价格
+```
+
+打开 http://127.0.0.1:9811
+
+端口在 `config.py` 的 `PORT` 改，或启动时 `--port` 覆盖。
+
+服务默认监听 `0.0.0.0`，**同一个 WiFi 下的手机、平板、别的电脑也能打开**，地址见下一节。
+
+---
+
+## 局域网访问
+
+启动时终端会直接打印两个地址：
+
+```
+底部雷达看板: http://127.0.0.1:9811
+局域网访问:   http://192.168.3.8:9811
+```
+
+手机连同一个 WiFi，浏览器输入第二个地址即可。三点注意：
+
+- **首次启动 macOS 可能弹防火墙提示，必须选「允许」**，否则局域网连不上（只选"拒绝"过的话，去「系统设置 → 网络 → 防火墙 → 选项」里把 Python 加回来）。
+- **局域网访客只能看，不能采集。** `POST /api/collect` 会打外部 API 并写库，默认只允许本机（127.0.0.1）发起，远程请求返回 403，按钮显示「只读浏览」。想在别的机器上点采集，把 `config.REMOTE_WRITE = True`——但看板本身没有任何鉴权，同一 WiFi 下谁都能打开。
+- **不要做端口映射到公网。** 没有登录、没有 token，暴露出去等于把持仓判断公开。
+
+想恢复成只给本机用，把 `config.HOST` 改回 `"127.0.0.1"`，或启动时 `--host 127.0.0.1`。
+
+IP 变了一般是路由器重新分配了地址，重开服务看新打印的地址；想固定就在路由器里给这台机绑 MAC。
+
+---
+
+## 目录
+
+```
+crypto-bottom-radar/
+├── config.py       权重、阈值、端口、宏观立场 —— 调参只改这里
+├── sources.py      数据采集，每个源失败返回 (None, 原因)，永不抛异常
+├── indicators.py   18 个指标（含 ETH 镜像 3 项）+ 五层打分 + 否决闸门
+├── store.py        SQLite 快照存取（data/radar.db），含稳定币价格表
+├── worker.py       采集→打分→入库 的编排
+├── stableprice.py  稳定币行情抓取（Bitget USDGO + Binance U/USDC/USD1）
+├── stable_worker.py 稳定币采集编排（单次 / --loop / 采集+QQ推送）
+├── qqnotify.py     QQ 推送（复用 web3-monitor 的 pushplus_qq 配置，不存密钥）
+├── server.py       HTTP 服务 + JSON API（含 /api/stable）+ 稳定币/CoinGlass 定时后台线程
+├── radar.py        命令行入口
+├── coinglass_etf.py CoinGlass 网页 ETF 抓取（Chrome headless + CDP，无 key）
+├── start.sh        一键启动
+├── web/index.html  看板（原生 JS + Canvas，左侧导航：币圈雷达〔底部雷达/数字货币〕+ 币圈监控〔空白页〕）
+└── data/           radar.db 与 cache/
+```
+
+---
+
+## 五层指标与口径
+
+权重合计 100。缺数据的指标 `max=0`，**不占分母**，所以缺数据只会降低置信度，不会把总分拉低。
+
+### 第 1 层 · 杠杆出清（40 分）
+
+加密底部几乎都是杠杆被清完才出现的，这层也最难靠情绪伪装。
+
+| 指标 | 满分 | 判定 |
+|---|---|---|
+| 杠杆四象限 | 20（ETH 开时 14） | 价跌+OI降=20（多头出清）／价涨+OI升=16（新钱进场）／价涨+OI降=8（空头回补）／**价跌+OI升=0（接刀加杠杆）** |
+| 资金费率 | 8（ETH 开时 5.6） | 3 期均值 < -0.01%/8h → 8；<0 → 6；<0.01% → 3；≥0.01% → 0 |
+| 账户多空比 | 8（ETH 开时 5.6） | <1.0 → 8；<1.5 → 6；<2.5 → 3；<3.5 → 1；**>3.5 → 0** |
+| 量能结构 | 4 | 放量上涨 4／放量下跌 3（投降式抛售）／缩量上涨 2／缩量下跌 1 |
+| **ETH 杠杆四象限**（镜像） | 6 | 与 BTC 四象限同一套分档，喂 ETHUSDT 的价+OI，按比例缩放 |
+| **ETH 资金费率**（镜像） | 2.4 | 同一套分档，喂 ETHUSDT 费率 |
+| **ETH 多空比**（镜像） | 2.4 | 同一套分档，喂 ETHUSDT 账户比 |
+
+四象限是最核心的一条。**价格跌而 OI 在涨，说明新多头正在接刀，这时候抄底等于给别人的止损单当对手盘。**
+
+**ETH 混进同一总分**（2026-12-11）：不是另起一套 ETH 评分，而是把 ETH 的杠杆信号作为「第二面镜子」塞进杠杆层，
+和 BTC 同名项**成对腾挪**——每项 BTC 占 `1-ratio`、ETH 占 `ratio`（默认 `ETH_WEIGHT_RATIO=0.30`，即 BTC 70% / ETH 30%）。
+关键点：
+
+- **层总额恒 40、五层总权重恒 100**。腾挪按每个子项配对进行：ETH 某项没出数，对应 BTC 项就保留满分，
+  绝不会出现「BTC 缩了分母、ETH 又不占分母」导致分数虚高。已穷举 32 种 ETH 数据缺失组合验证。
+- **分档语义不变**：ETH 镜像直接复用 BTC 的判定函数（同样是价跌+OI降=多头出清等），只是喂 ETH 数据、分数按满分缩放。
+- **ETH 全挂自动回退**：ETH 三项数据源都失败时，BTC 恢复原满分，总分口径与 ETH 功能关闭时完全一致。
+- 数据源：币安合约 `ETHUSDT` 的 ticker/OI/费率/多空比，免费无 key。关掉只需 `config.ETH_ENABLED = False`。
+- 只混杠杆层，不混估值/情绪/资金/宏观——那几层要么是全球性的（恐贪、稳定币、DXY），要么已有 ETH ETF 项（资金层）。
+
+### 第 2 层 · 估值位置（15 分）
+
+回答"便宜不便宜"，不回答"什么时候涨"。可以连续几个月都很便宜。
+
+| 指标 | 满分 | 判定 |
+|---|---|---|
+| 距历史高点 | 6 | ≤-80%→6；≤-70%→5；≤-60%→4；≤-50%→2.5；≤-40%→1 |
+| 200 周均线偏离 | 6 | ≤-30%→6；≤-20%→5；≤-10%→3；≤0→1.5 |
+| 波动率分位 | 3 | 30 日/120 日波动率比 >1.8 → 3（恐慌极值） |
+
+### 第 3 层 · 情绪钝化（17 分）
+
+情绪要反着看，而且看边际变化。**极端恐惧能持续两个月** —— 2026-11 连续 21 天 <20，之后又跌 14%。
+
+| 指标 | 满分 | 判定 |
+|---|---|---|
+| 恐惧贪婪指数 | 6 | <10→6；<20→4.5；<30→3；<45→1.5 |
+| 恐惧持续天数 | 3 | **必须叠价格确认**：连续≥14 天 + 低点已过≥7 天 + 反弹>5% → 3（真钝化）；连续≥14 天但仍在创新低 → 0.5（下跌趋势，不是钝化） |
+| 社交情绪 | 8 | 首选 X 搜索（Sorsa），无 key 时降级到 Mastodon + Lemmy；恐慌词占比 − 贪婪词占比：>0.3→8；>0.15→5；>0→2.5；≤0→0 |
+
+这一层踩过的坑写在代码注释里：最初只按"恐惧天数越长分越高"，跑出来连续 21 天给满分，而事实是那 21 天里市场一直创新低。现在强制要求价格不再新低才给分。
+
+**社交源的口径**（2026-12-05 二次调整）：主源改成 **Sorsa API 的 X 搜索**（真推文，`POST /v3/search-tweets`，原生 X 搜索语法，最新排序，每页 20 条）。没配 key 或请求失败时，自动降级到 Mastodon 公共标签时间线（40 条）+ Lemmy 帖子搜索（50 条），两个都是免 key 的公开只读接口。
+
+Sorsa 成功时**只用 X、不混源**（阈值是按单一语料标的，混源会让分数不可比）；兜底源任一成功就出数并记在 `partial`，全挂才标 na。看板指标备注会写明样本来自 X 还是 Mastodon/Lemmy。HTML 正文先剥标签再反转义（反过来会把 `&lt;script&gt;` 解成真标签）；Mastodon 只取英文帖（词表是英文）；跨源按前 160 字符去重。
+
+**配 key**：注册 Sorsa（送 100 次永久免费请求，无需绑卡），二选一：
+- 环境变量 `SORSA_API_KEY`（推荐，不落地文件）
+- 文件 `data/sorsa.json`，内容 `{"apiKey": "你的key"}`，建议 `chmod 600`
+
+**不碰 wallet-board 的 xnews**：本项目不读 `xnews.json`，不写 xnews 库，两边完全隔离。换源后阈值没动，头几天的分数要当校准期看。
+
+### 第 4 层 · 资金增量（18 分）
+
+谁在真金白银买：稳定币是场内弹药，现货 ETF 是场外入口。没有增量资金，反弹都是存量博弈。
+
+| 指标 | 满分 | 判定 |
+|---|---|---|
+| 稳定币 30 日 | 6 | >+3%→6；>+1%→4.5；>0→2.25；>-1%→1.25；≤-1%→0 |
+| 稳定币 7 日 | 3 | >+0.3%→3；>0→1.5；≤0→0 |
+| 成交额趋势 | 3 | 近 7 日/前 30 日 <0.5→3（枯竭=无人问津）；<0.75→2；<1.3→1；≥1.3→0 |
+| **BTC ETF 5 日净流** | **3** | 近 5 日累计（百万美元）>+500→3；>+100→2；>-100→1；>-500→0.5；≤-500→0 |
+| **ETH ETF 5 日净流** | **3** | 同上，阈值按 ETH 体量缩到 1/3：>+200→3；>+40→2；>-40→1；>-200→0.5；≤-200→0 |
+
+**ETF 口径**（2026-12-08 新增）：数据来自 Coinucation 免费无 key 接口（源自 The Block 汇总的发行人申赎），BTC 728 天 / ETH 596 天历史，与 Farside 口径交叉验证一致（12-04 BTC −5.357 亿完全对上）。**看 5 日滚动累计而非单日**——ETF 是 T+1 披露、周末无数据，单日噪音太大。最新一日方向与累计相反时备注「边际转向」，但不额外加分（同一份数据不叠加两次信号）。数据源挂了该项标 na，不占分母。层内分数从原三项腾出 6 分给 ETF，**资金层总额仍 18、五层总权重仍 100**。
+
+**Coinglass 补录**（2026-12-09）：CoinGlass 官方 API 需要 Hobbyist key（无 key 返回 `401 API key missing`），但网页会早于 Coinucation 一个交易日。`data/etf_coinglass.json` 可补录网页已披露、Coinucation 还没更新的日期（`total_usd` 单位美元），`etf_flows()` 按日期合并去重；Coinucation 后续更新同日会自动覆盖。补录只解决时效，不改变打分口径。
+
+### 第 5 层 · 宏观环境（10 分）
+
+决定跌多久，不决定跌多深，所以权重故意压低。
+
+| 指标 | 满分 | 判定 |
+|---|---|---|
+| 政策方向 | 6 | **人工填** `config.MACRO_STANCE`：cut=6 / hold=3 / hike=0 |
+| 美元指数 | 4 | DXY ≤95→4（极弱美元）／≤100→3／≤104→2／≤108→1（强美元）／>108→0（极强美元） |
+
+政策方向无法用免费接口稳定拿到，仍由人工填（刻意设计）。美元指数 2026-12-09 起接入：宏观层内从政策方向腾出 4 分给它，**层总额仍 10、五层总权重仍 100**。强美元抽走流动性、压制风险资产，所以 DXY 越高分越低。看板 note 会写明年内分位、当日涨跌、双源读数与偏差。
+
+### 否决闸门（不计分，一票否决）
+
+- 稳定币相对 USDT 跌破 0.975（USDC/FDUSD/TUSD）
+- 单日跌幅 ≤ -20%
+
+任一条触发，所有历史估值分位失效（分母已经失去意义）。2022 年 LUNA 和 FTX 那两轮，所有"MVRV 到 0 了快抄"的模型都归零在这上面。
+
+### 结论分档
+
+| 分数 | 结论 |
+|---|---|
+| ≥75 | 右侧确认 · 可分批建仓 |
+| 60–75 | 左侧偏多 · 小仓试探 |
+| 45–60 | 谨慎分批 · 留子弹给二次探底 |
+| 30–45 | 观察 |
+| <30 | 不动 · 宁可错过 |
+
+---
+
+## 数据源
+
+| 源 | 用途 | 状态 |
+|---|---|---|
+| 币安现货 API | 价格、K 线、ATH、成交量 | 免费无需 key；主域名失败自动切 `data-api.binance.vision` 镜像 |
+| 币安合约 API | OI、资金费率、多空账户比、主动买卖比（BTC + ETHUSDT 镜像） | 免费无需 key |
+| Coinucation | BTC/ETH 现货 ETF 每日净流 | 免费无 key 只读，60 req/min，按 1h 缓存 |
+| CoinGlass 网页 | 补录 Coinucation 尚未更新的 ETF 日期 | `coinglass_etf.py`，Chrome headless + CDP，无需 key；官方 API 另需 Hobbyist 订阅 |
+| alternative.me | 恐惧贪婪指数 | 免费 |
+| DefiLlama | 稳定币总市值 | 免费，按 6h 缓存 |
+| CoinGecko | 全局市值、BTC 占比 | 免费，有 30 req/min 限制 |
+| CNBC | 美元指数 DXY 主源（含 52 周高低） | 免费无 key；`.DXY` 报价接口 |
+| TradingView | 美元指数 DXY 备源，交叉校验 | 免费无 key，`TVC:DXY` scanner |
+| Sorsa API | X 搜索，社交情绪主源 | **需 key**，注册送 100 次永久免费，20 req/s，每页 20 条 |
+| Mastodon 公共 API | `#bitcoin` 标签时间线，兜底源 | 免费无需 key，单次上限 40 条 |
+| Lemmy 公共 API | 帖子搜索，兜底源 | 免费无需 key，默认 50 条 |
+| twitterapi.io | 旧社交源 | **已弃用**，key 返回 402；函数保留但 `collect_all` 不再调用 |
+
+社交情绪走 `config.SOCIAL_ENABLED`。Sorsa 的 key 走环境变量 `SORSA_API_KEY` 或 `data/sorsa.json`；查询词、页数在 `config.py` 的 `SORSA_*` 改。兜底源的实例地址、标签、查询词、样本上限也在 `config.py`；Lemmy 实例挂了可以换 `lemmy.ml`。旧 twitterapi.io 相关配置（`TWITTER_*`）只作历史留存，改它不会影响采集，也**不读 xnews 那边的任何文件**。
+
+缺源的处理：`/api/latest` 的 `errors` 字段会列出失败项，看板「数据源」面板标红，该指标 `max=0` 不计分母。社交双源是例外——单个源失败只记在返回值的 `partial` 里，另一个源照常出数，不标 na。
+
+---
+
+## API
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/latest` | 最新快照（含 layers、veto、errors） |
+| GET | `/api/history?days=90` | 历史点，每天取最后一次 |
+| GET | `/api/health` | 存活检查，含 `local` / `can_write`（前端据此决定采集按钮是否可用） |
+| POST | `/api/collect` | 触发一次采集（异步；429=上一轮未完成，403=非本机发起） |
+
+`config.DB` 支持环境变量 `RADAR_DB` 覆盖，方便拿临时库做回归：
+
+```bash
+RADAR_DB=/tmp/test.db python3 radar.py collect
+```
+
+---
+
+## 定时采集
+
+**主采集已内置到主进程**：`server.main()`（`radar.py all` / `start.sh` / `radar.py serve`）会拉起
+名为 `auto-collect` 的 daemon 线程，每 `AUTO_COLLECT_INTERVAL_SEC`（默认 1800s = 30 分钟）
+自动采一轮，与看板手动采集共用 `COLLECT_LOCK`，上一轮没结束就跳过（记 `skips`），不排队堆积。
+看板 `/api/latest.auto_collect` 与 `/api/health.auto_collect` 可看 `runs` / `skips` / `next_at`。
+改间隔用环境变量：`AUTO_COLLECT_INTERVAL_SEC=60 python3 radar.py all`（测试用）。
+
+下面两种方式**只给 `radar.py loop` 这种不带 server 的纯采集进程用**，一般不需要：
+
+```bash
+# 方式一：常驻进程
+python3 radar.py loop -i 3600
+
+# 方式二：crontab，每小时第 5 分钟
+5 * * * * cd ~/zzywork/crypto-bottom-radar && /usr/bin/python3 radar.py collect >> data/collect.log 2>&1
+```
+
+建议每 1 小时一次（纯采集进程）；主进程里的 auto-collect 用 30 分钟。日线级别的指标（200 周线、稳定币 30 日）不需要更高频。Sorsa 的免费额度是 100 次请求，`SORSA_PAGES=1` 时每小时一次能跑约 4 天；调大页数会按比例缩短。兜底的 Mastodon/Lemmy 没有严格 QPS 限制，但也别开成分钟级——那只会反复抓同一批帖子。
+
+### CoinGlass ETF 每日补录（每天 12:00）
+
+CoinGlass 网页比 Coinucation 早一个交易日。`server.main()`（`radar.py all` / `start.sh`）会拉起
+名为 `coinglass-sync` 的 daemon 线程，**每天本地时间 12:00** 抓一次 CoinGlass，写入
+`data/etf_coinglass.json`，下次采集自动合并（`sources.etf_flows()` 按日期去重，同一天以 CoinGlass 为准）。
+
+- 失败（Chrome 没起来 / 页面被挡 / 解析不到数字）会重试，共 `1 + COINGLASS_SYNC_RETRY = 4` 次，
+  相邻间隔 `COINGLASS_SYNC_RETRY_GAP_SEC = 120s`；全部失败只记状态，不影响次日。
+- 线程随主进程启停，不需要 crontab；机器休眠中错过 12:00，唤醒后会立刻补跑当天一次。
+- 状态可查：`GET /api/health` → `coinglass_sync`（`state` / `runs` / `fails` / `day` / `next_at` / `msg`）。
+- 补录成功后会立刻触发一轮采集（复用 `start_collect_async()`，共用 `COLLECT_LOCK`，正在采集就跳过），
+  这样看板当天就能吃到新 ETF 数据，不用等下一个 30 分钟周期；补录全部失败则不触发。
+- 配置都在 `config.py`：`COINGLASS_SYNC_ENABLED`、`COINGLASS_SYNC_HOUR/MINUTE`、
+  `COINGLASS_SYNC_RETRY`、`COINGLASS_SYNC_RETRY_GAP_SEC`、`COINGLASS_SYNC_TIMEOUT`。
+- 手动补录仍可随时跑 `python3 coinglass_etf.py --collect`，与定时线程共用同一把锁，不会同时起两个 Chrome。
+- 只跑 `radar.py serve`（不带 `all`）也会启动该线程；`python3 radar.py loop` 是纯采集进程，不含补录。
+
+### 稳定币价格播报（每半小时）
+
+看板【币圈雷达】→【数字货币】子标签展示 USDGO/USDT（Bitget）+ U/USDT、USDC/USDT、USD1/USDT（Binance）
+的最新价、24h 涨跌/高低/成交额，独立于雷达打分，写 `stable_prices` 表。
+
+**定时采集 + QQ 通知随主进程自动启动**：`server.main()`（即 `radar.py all` / `start.sh`）
+拉起一个 daemon 后台线程，每 `STABLE_INTERVAL_SEC`（默认 1800s = 30 分钟）采集一轮并把
+四个价格推到 QQ，主进程退出即终止，无需 crontab / 独立进程。启动后先睡一个间隔再首推，
+不打扰启动瞬间；看板【数字货币】子标签可看到「后台每 30 分钟推送 · 下次 HH:MM · 已推 N 次」。
+- **QQ 消息格式**（`stable_worker.format_message`）：纯文本、每行「币种：价格」、价格 4 位小数，
+  聊天窗口直接可见，例如 `USDGO：1.0008`。不带涨跌幅/箭头。
+- **不用富文本**：`qqnotify.py` 强制 `template="txt"`（不读配置，杜绝被改成 html/markdown/json），
+  推送标题传空，正文即原始文本，不套 pushplus 卡片标题。
+- 推QQ配置复用 `~/zzywork/web3-monitor/config.json` 的 `notify.wechat`（当前 active=pushplus_qq），
+  本项目不存任何 token；改动 QQ 渠道只需改那一份配置。
+- 间隔可用环境变量覆盖（测试用）：`STABLE_INTERVAL_SEC=8 python3 radar.py all`。
+- 手动：看板【数字货币】子标签点「采集一次」只入库不推送；命令行 `python3 radar.py stable` 抓一轮，
+  `python3 radar.py stable-loop` 独立常驻（也会推送，一般不单独用）。
+- 抓价 `stableprice.py` 走系统代理、带超时与重试，单个标的失败不影响其余；Binance 主域挂了自动切官方镜像 `data-api.binance.vision`。
+
+---
+
+## 已知局限（读之前先看）
+
+1. **样本量不够。** BTC 只有 4 次大周期底部，40/15/17/18/10 这组权重是经验值，不是拟合出来的。**不要做参数寻优**，会过拟合到 2018 年。
+2. **回测的底是事后标注的。** 实盘你不知道当时是不是底。这套分数只能说"条件更好了"，不能说"这里是底"。
+3. **社交抽样噪音大。** X 搜索每页只有 20 条，兜底源约 76 条，panic/greed 比例逐次波动明显（同一天两次采集可能一个 5 分一个 2.5 分）。看趋势，别看单次。Mastodon `#bitcoin` 时间线里混有新闻机器人转发，恐慌词可能来自标题而非个人观点；X 搜索 `order=latest` 也会混进机器人营销号。阈值沿用旧数据源的经验值，需要几天校准。
+4. **指标有共线性。** MVRV、已实现价格、亏损供应占比本质是同一份成本基础数据的三种画法。这版刻意只留了距 ATH 和 200 周线，避免用同一份证据凑分。
+5. **左侧信号会很久。** 高分出现时往往还要磨几周。仓位管理比择时重要：分 4–5 档、每跌 10% 加一档，比猜一个点现实。
+6. **不构成投资建议。** 分数是"条件齐备度"，不是"涨跌预测"。
+
+---
+
+## 维护备注
+
+- 改 `config.py` 或 `indicators.py` 后**必须重启服务**（顶层 import，不会热加载）。只改 `web/index.html` 刷新即可。
+- 2026-12-11 ETH 混进打分：杠杆层加 3 个 ETH 镜像项（四象限/费率/多空比），与 BTC 同名项成对腾挪。
+  **最大的坑**是分母：若「BTC 缩了、ETH 没出数」，层 max 会塌、总分虚高。修法是按子项配对——ETH 某项有数才缩对应 BTC 项，
+  否则 BTC 原样保留。穷举 32 种缺失组合验证层 max 恒 40 / 总 max 恒 100。开关 `ETH_ENABLED`、比例 `ETH_WEIGHT_RATIO`（默认 0.30）。
+  历史快照没有 eth_* 字段也能正常评估（回退到原口径）。改了 config/indicators 需重启服务。
+- 2026-12-11 页面展示 ETH/USDT 价格：`indicators.evaluate` 返回加 `eth_symbol` / `eth_price` / `eth_chg24`
+  三个**纯展示字段**（读 `raw.eth_ticker`，不参与打分），前端 hero 区 BTC 价格下方加一行 ETH 价格+24h 涨跌。
+  `eth_price` 缺失（关 ETH / 接口挂 / 老快照）时整行隐藏。改了 `indicators.py` 需重启 + 重采一轮字段才入库；
+  只改 `web/index.html` 刷新即可。
+- 2026-12-12 布局改为左侧导航：左侧 20%（`min-width:186px`）固定侧栏，一级导航两项 ——
+  【币圈雷达】（内含【底部雷达】/【数字货币】子标签，位置与内容不变，右上角操作随子标签切换）
+  与【币圈监控】（新建空白页，仅占位、未接任何数据源）。路由用 hash：`#radar` / `#stable` / `#monitor`，
+  老链接 `#stable` 仍直接落在数字货币子标签。≤900px 时侧栏折叠成顶部横条。
+  侧栏底部状态灯读 `/api/health.can_write` 显示「本机模式/只读模式」。**只改 `web/index.html`，刷新即可。**
+- 2026-12-12 稳定币定时监控可在页面开关：数字货币子标签加了「定时监控」拨钮。
+  **Python 线程无法从外部安全 kill**，所以关掉是让 `stable-scheduler` 到点时检查
+  `STABLE_SCHED["watch"]`，False 就跳过采集+QQ推送（线程仍空转、next_at 照常推进，
+  重开后下一个 30 分钟点自然恢复，不会立刻补推送）。状态落 `data/stable_watch.json`，
+  重启后保持；文件缺失/坏 JSON 回退 `config.STABLE_WATCH_DEFAULT=True`。
+  `POST /api/stable/watch?enabled=0|1`（本机限定，与采集同一道闸），`/api/stable.scheduler.watch` 可读。
+  **只关定时，手动「采集一次」不受影响**。调度 sleep 改成 5s 分段，机器休眠后能自愈。
+  改了 `config.py` / `server.py` 需重启服务。
+- 2026-12-10 修「层一展开就自动收起」：根因不是采集失败，是前端 `setInterval(load, 60000)` 和采集轮询
+  `setPolling()`（采集期间每 1.8s）都会调 `render()`，而 `render()` 里 `box2.innerHTML=''` 重建全部层 DOM，
+  把它们重置成「只有第一层展开」。现用模块级 `LAYER_OPEN` 按 `L.key` 记住每层展开/收起状态，
+  重绘时优先恢复，只有从未操作过的层才走默认规则（第一层展开）。前端改动，刷新页面即生效。
+- 2026-12-09 22:40 主采集改为进程内定时：新增 `auto-collect` daemon 线程，每 `AUTO_COLLECT_INTERVAL_SEC`（默认 1800s）自动采一轮，直接复用 `start_collect_async()` 与 `COLLECT_LOCK`，不另起线程写库；上一轮没结束就跳过并记 `skips`。同时 CoinGlass 补录成功后也调用同一入口触发采集，失败则不触发。`AUTO_COLLECT_SCHED` 走 `/api/health.auto_collect` 与 `/api/latest.auto_collect`。改 `config.py` / `server.py` 需重启服务。
+- `data/radar.db` 每次采集追加一条快照，不裁剪。按每小时一次算，一年约 8760 条，体积很小，不用管。
+- 2026-12-04 首次实测基线：BTC 53152、26 分、杠杆层 6/40（四象限 0 分，多头拥挤）。
+- 2026-12-05 社交源两次切换：twitterapi.io key 返回 `402 Payment Required` → 先换 Mastodon + Lemmy → 同日再换 Sorsa（X 搜索）为主源，免费源留作兜底。
+- 2026-12-08 资金层加 ETF：Coinucation 免费接口，BTC/ETH 各 3 分，层内从原三项腾挪、总额仍 18。Farside/SosoValue/Coinglass 网页和 API 全被 Cloudflare 或付费墙挡，Coinucation 是唯一可脚本化的免费无 key 通道。
+- 币安现货主域名 `api.binance.com` 会偶发 SSL EOF / 502（2026-12-08 实测整站不通），`_spot_get()` 自动切 `data-api.binance.vision` 官方镜像。fapi 没有可用镜像，挂了就标 na 不拉低总分。**别把"币安接口全挂"误判成代码 bug**——先用 curl 探 `data-api.binance.vision` 和 `fapi.binance.com` 分别确认。
+- 免费抓 X 的实测结论：Nitter 全灭（410/超时）、RSSHub twitter 路由 404、X embed 时间线 429、vxTwitter/twiiit 被 Cloudflare 挡、Google/Bing/Brave 搜不到推文 ID。**免 key 只能取已知 ID 的单条推文**（syndication 8/8 成功、FxTwitter 200），没有搜索/时间线通道，所以批量情绪只能用付费 API 的免费额度。
+- 第一批候选源实测：Bluesky `public.api.bsky.app` 403、Reddit JSON 403、Warpcast 401、Reddit RSS 404；只有 Mastodon / Lemmy / HN Algolia 免 key 可用。HN 没采用——它搜索 "bitcoin" 的结果大量是技术讨论，会稀释市场情绪信号。
+- 局域网 IP 探测不能只靠 `UDP connect(8.8.8.8)`：开了 Clash 之类代理的 TUN/fake-ip，会拿到 `198.18.x.x` 虚拟地址，别人连不上。`server._lan_ip()` 在 macOS 上先用 `ipconfig getifaddr en0` 问物理网卡，并且只接受私网段（10/172.16-31/192.168）——代理软件的虚拟网卡直接被过滤掉。
+- 2026-12-09 Coinglass 实测：官方 v4 `/api/etf/bitcoin/flow-history` 无 key 返回 `401 API key missing`，Hobbyist $35/月（年付 $29/月）起；网页 `/etf`、`/etf/bitcoin` 免费可见最新 12-07 数据，但客户端渲染，`curl` 抓 HTML 取不到。已把网页 12-07 的 BTC +214M / ETH −33.6M 补录到 `data/etf_coinglass.json`，5 日累计从 −1.80B/−320M 改善到 −1.16B/−247M，两项仍 0/3。长期自动同步需要 API key。已加 `coinglass_etf.py`：用本机 Chrome headless + CDP 等页面渲染后读 DOM，`python3 coinglass_etf.py --collect` 抓取并回写补录文件；依赖本机 Chrome，无第三方 Python 包。
+- 2026-12-09 美元指数接入：`sources.dxy_index()` 双源交叉校验。逐个实测：**可用**只有 CNBC（`.DXY`，字段全含 52 周高低）+ TradingView（`TVC:DXY` scanner），两源读数常一致到小数点后 1–2 位（104.714 / 104.718，差 0.004）；**已挂** Yahoo `DX-Y.NYB`（429 限流）、stooq `dx.f`（JS 验证墙）、新浪 `hf_DINIW`/`hf_DX`（空/Forbidden）、东方财富 `100.DINIW`（空）、腾讯 `qt.gtimg.cn`（不匹配）、FRED `DTWEXBGS`（超时）、TwelveData（demo key 401）、Investing.com（403）。以 CNBC 为主源、TV 仅校验，偏差 >0.5% 记 note 但不换源。打分按绝对值分档而非 52 周分位——备源无 52 周字段，按绝对值才能保证两源口径一致、缺字段时分数可比。宏观层从政策方向腾 4 分给 DXY，层总额仍 10。另：FOMC 12/8–9 开会，决议北京时间 12/10 凌晨 3 点出，当前 93 位经济学家一致预期加息 25bp 至 4.00–4.25%，`MACRO_STANCE=hike` 与之相符；决议落地后需人工复核是否改口径。
+- 2026-12-09 `radar.py all` 改为「先起 HTTP 服务，采集后台线程跑」：`cmd_all` 不再同步 `cmd_collect`，改为 `server.main(collect_on_start=True)`；`server.start_collect_async()` 用 daemon 线程 + 进程级 `COLLECT_LOCK`，`POST /api/collect` 复用同一把锁，重复触发返回 429。启动耗时从采集的几十秒降到绑定端口的时间（本机 `_lan_ip` 探测约 5s）。
+- 2026-12-09 CoinGlass 补录改为进程内定时：原先 `coinglass_etf.py --collect` 只能手动跑，数据停在最后一次手动的日期。现在 `server.py` 加了 `_coinglass_scheduler`（线程名 `coinglass-sync`，daemon，随主进程起停），每天 12:00 本地时间补录，失败重试 3 次（共 4 次，间隔 120s）。为此把 `coinglass_etf.main()` 的抓取主体抽成 `fetch_and_write(timeout, dry_run, keep_profile)`，CLI 和定时线程共用，抓取逻辑只此一份。CLI 行为不变。状态走 `/api/health.coinglass_sync`。**已知限制**：线程只在主进程里活；用 `loop` 常驻而不起 server 的用户不会有自动补录。同步新增 `config.COINGLASS_SYNC_*` 五个配置项。改 `config.py` / `server.py` 需重启服务。

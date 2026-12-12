@@ -1,0 +1,35 @@
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ---------- 运行时数据（行情库 / 缓存 / 日志 / 开关状态）----------
+# 这些都能重新生成，进仓库只会让每次采集都产生一次无意义提交
+data/radar.db
+data/radar.db-journal
+data/radar.db-wal
+data/radar.db-shm
+data/cache/
+data/serve.log
+
+# 页面开关落盘状态（本机运行时产物，不是源码）
+data/stable_watch.json
+# CoinGlass 每日补录结果，由定时任务重写
+data/etf_coinglass.json
+
+# ---------- 密钥（绝不入库）----------
+data/sorsa.json
+*.key
+.env
+.env.*
+
+# ---------- 开发过程备份（git 本身就是备份）----------
+backups/
+
+# ---------- 系统 / 编辑器 ----------
+.DS_Store
+.vscode/
+.idea/
+*.swp
