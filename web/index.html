@@ -196,7 +196,14 @@ button.sm{padding:4px 10px;font-size:11.5px;border-radius:6px}
   padding-top:11px;border-top:1px dashed var(--line);font-size:11.5px;color:var(--warn)}
 .wform-edit.on{display:flex}
 .wform-edit b{color:var(--text)}
-.wtable-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+/* 横向滚动容器：只接横向手势，纵向一律让页面立刻接管。
+   ① 不再写 -webkit-overflow-scrolling:touch —— iOS 会给它建一个独立滚动层，横滑过一次后，
+      下一笔竖向手势要先被这层判一次方向，表现就是「竖滑不灵敏」；iOS 13+ / Android 本来就默认惯性滚动，
+      这行只剩副作用。
+   ② overflow-y 必须显式写 hidden：只写 overflow-x 时另一方向的计算值是 auto，
+      等于把容器变成双向滚动容器，纵滑手势会被它先吃掉。
+   ③ overscroll-behavior-x:contain：横滑到头别再往上传（iOS 会当成横滑回退手势）。 */
+.wtable-wrap{overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain}
 .wtable{width:100%;min-width:980px;border-collapse:collapse;font-size:12px}
 .wtable th{
   text-align:left;font-weight:500;color:var(--dim);font-size:11px;letter-spacing:.4px;
@@ -288,19 +295,11 @@ button.sm{padding:4px 10px;font-size:11.5px;border-radius:6px}
 .atable.can-scroll th:nth-child(2),.atable.can-scroll td:nth-child(2){
   left:var(--aL2,52px);min-width:104px;
   border-right:1px solid var(--line);            /* 固定区与滑动区的分界线，跟着 sticky 一起走 */
-  box-shadow:8px 0 8px -7px rgba(16,24,40,.2);
 }
 .atable.can-scroll tbody tr:hover td:nth-child(-n+2){background:var(--card2)}
 .atable.can-scroll tbody tr.isbox td:nth-child(-n+2){background:var(--card)}
-/* 分界线外再铺一层渐隐：滚过去的内容在边界处被硬切会露出半截字符，看着像渲染错 */
-.atable.can-scroll th:nth-child(2)::after,
-.atable.can-scroll td:nth-child(2)::after{
-  content:'';position:absolute;top:0;bottom:-1px;right:-12px;width:12px;pointer-events:none;
-  background:linear-gradient(90deg,rgba(255,255,255,.96),rgba(255,255,255,0));
-}
-.atable.can-scroll tbody tr:hover td:nth-child(2)::after{
-  background:linear-gradient(90deg,rgba(247,248,250,.96),rgba(247,248,250,0));
-}
+/* 这里刻意不放阴影/渐变伪元素：每行都带一个半透明渐变或扩散阴影时，
+   横滑每一帧都要重绘 50 行，手机上就是「滑一下要缓一下」。分界只留 1px 实线。 */
 .atable.can-scroll tbody tr:last-child td:nth-child(-n+3){border-bottom:none}
 .apager{display:flex;align-items:center;justify-content:center;gap:5px;padding:14px 0 2px;flex-wrap:wrap}
 .apager .pinfo{font-size:11.5px;color:var(--dim);margin:0 8px;font-variant-numeric:tabular-nums}
@@ -369,7 +368,12 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
     flex-wrap:wrap;gap:10px;
   }
   .brand{padding:0}
-  .nav{flex-direction:row;margin-top:0;flex:1;overflow-x:auto;gap:6px}
+  .nav{flex-direction:row;margin-top:0;flex:1;overflow-x:auto;overflow-y:hidden;
+    overscroll-behavior-x:contain;gap:6px}
+  /* 手机上加一道最硬的保险：明确告诉浏览器这条路只许横向平移、别拿纵向手势，
+     于是竖滑不用等方向判定（那 100ms 左右的犹豫就是「竖滑不灵敏」的本体）。
+     pinch-zoom 留着，双指缩放不废。 */
+  .wtable-wrap,.nav{touch-action:pan-x pinch-zoom}
   .nav-item{display:flex;align-items:center;gap:6px;padding:7px 11px;white-space:nowrap}
   .nav-item .ni-ico{font-size:12px}
   .nav-item .ni-t{font-size:13px}

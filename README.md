@@ -72,6 +72,15 @@ IP 变了一般是路由器重新分配了地址，重开服务看新打印的�
   弹窗 `.mask` 在手机上改成底部抽屉（`align-items:flex-end`，最大高 88vh 可滚），拇指够得着，`env(safe-area-inset-bottom)` 避开 Home 条。
 - **表格横滑**：两个表都是 `min-width:900px` 放在 `.wtable-wrap{overflow-x:auto}` 里，手机上左右滑；
   上方常驻一行 `.swipe` 提示「← 左右滑动表格可看全部列 →」，否则用户以为列被删了。
+- **横向滚动容器不许抢纵向手势**（「横滑之后再竖滑不灵敏」的根因）：三处一起改，缺一不可——
+  ① 去掉 `-webkit-overflow-scrolling:touch`：iOS 会因此给它建一个独立滚动层，横滑过一次后，
+     下一笔竖向手势要先被这层判方向，表现就是"竖滑要缓一下"；iOS 13+ / Android 本来就默认惯性滚动；
+  ② `overflow-y:hidden`：只写 `overflow-x` 时另一方向计算值是 `auto`，容器变成双向滚动容器，
+     纵滑手势会被它先吃一口；
+  ③ 手机上 `touch-action:pan-x pinch-zoom`：直接声明"这里只做横向平移"，浏览器不再为纵滑犹豫
+     （保留了双指缩放，双击缩放被让渡给按钮上的 `manipulation`）。
+  另外固定列右缘**不要放扩散阴影和半透明渐变伪元素**：50 行 × 每次横滑都要重绘一遍，
+  手机上就是"滑一下卡一下"。分界只留 1px 实线。
 - **概览卡片**：`.astats` 在手机上固定两列（2×2 + 链分布整行）。
 - **脚本报错不再静默**：`window.onerror` / `unhandledrejection` 会把错误直接顶到 `#roBanner`。
   手机上只要 JS 抛一次错，后面的 `addEventListener` 就全没绑上，表现同样是「所有按钮都点不动」——
@@ -570,6 +579,17 @@ CoinGlass 网页比 Coinucation 早一个交易日。`server.main()`（`radar.py
   增改删仍然全部走二次确认（弹窗按「旧 → 新」对比重点状态）。
   **注意**：查询和重点筛选都在 SQL 侧完成，不要退化成前端过滤——前端只拿到 LIMIT 500 的窗口，
   在库里过滤才是准的。`status`/`focused` 在 `PUT` 里都是「不传＝不改」，别写成默认 0。
+- 2026-12-13 修「横滑之后再竖滑不灵敏」：根因是横向滚动容器的三道拦截 ——
+  ① `-webkit-overflow-scrolling:touch` 让 iOS 把它变成独立滚动层，横滑后竖滑要先被它判一次方向；
+  ② 只写 `overflow-x:auto` 时 `overflow-y` 计算成 `auto`，容器成了双向滚动容器，纵滑手势被先吃一口；
+  ③ 手机上没声明 `touch-action`，浏览器每次都要做手势方向判定（约 100ms 的犹豫）。
+  现在 `.wtable-wrap` / 手机 `.nav` 统一 `overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain`，
+  手机再加 `touch-action:pan-x pinch-zoom`，`-webkit-overflow-scrolling` 直接删掉。
+  同时把固定列右缘的扩散阴影和 12px 渐变伪元素去掉——它们让横滑每帧重绘 50 行，
+  这类重绘在手机上同样表现为"滑一下卡一下"，分界只留 1px 实线。
+  CDP 合成触摸手势实测（390 视口）：横滑 296→474、随后竖滑 scrollY 1730→2053、再横滑 474→562，三步都正常。
+  **注意：`-webkit-overflow-scrolling` 的层问题只在真机 iOS Safari 上暴露，桌面无头 Chrome 复现不出来，
+  所以这一条需要手机上滑一下确认。**
 - 2026-12-13 删除「项目」列，项目名并进「代币」列：普通空投上行项目名、下行币种符号；盲盒只有币名 +
   「盲盒」徽章（盲盒行的 config_name 本身就是「币名（盲盒）」，再显示一遍是重复）；name == symbol 的行压成一行。
   表格 12 → 11 列，固定列随之从三列（期号/项目/代币）收成两列（期号/代币），`--aL3` 变量删掉。
