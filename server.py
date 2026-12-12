@@ -5,7 +5,7 @@
     python3 server.py [--port 9811] [--host 0.0.0.0]
 
 默认监听 0.0.0.0，局域网内其他设备可直接用 http://<本机IP>:9811 打开。
-写操作（采集）默认只允许本机发起，见 config.REMOTE_WRITE。
+写操作默认对本机 + 同一局域网（手机）开放，见 config.TRUST_LAN / REMOTE_WRITE。
 """
 
 import argparse
@@ -425,6 +425,35 @@ def _is_local(addr):
         or a == "::ffff:127.0.0.1"
 
 
+def _is_lan(addr):
+    """局域网客户端判定。手机连同一个 WiFi 打开 http://<本机IP>:9811 时，
+    源地址就是这台路由器下的私网 IP（192.168.x.x / 10.x / 172.16-31.x），
+    开了 IPv6 的可能是 fe80:: 链路本地或 fc00::/7 唯一本地地址。
+
+    只认私网段：公网 IP（含内网穿透、公网直连）仍按只读处理，要写还得开
+    config.REMOTE_WRITE。不读 X-Forwarded-For——那个头谁都能伪造。
+    """
+    if not addr:
+        return False
+    a = addr.split("%")[0].lower()
+    if a.startswith("::ffff:"):        # IPv4-mapped IPv6 → 拆出 IPv4 再判
+        a = a[7:]
+    if _is_private(a):
+        return True
+    if a.startswith("169.254."):       # IPv4 链路本地（手机热点直连偶尔是这个）
+        return True
+    if a.startswith("fe80:") or a.startswith("fc") or a.startswith("fd"):
+        return True
+    return False
+
+
+def _can_write(addr):
+    """写操作总闸门：本机 / 受信局域网 / 显式放开 REMOTE_WRITE。"""
+    return (_is_local(addr)
+            or (config.TRUST_LAN and _is_lan(addr))
+            or bool(config.REMOTE_WRITE))
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "BottomRadar/1.0"
 
@@ -467,7 +496,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _can_write(self):
         """写操作闸门：本机或显式放开 REMOTE_WRITE。"""
-        return _is_local(self.client_address[0]) or bool(config.REMOTE_WRITE)
+        return _can_write(self.client_address[0])
 
     def _body(self, limit=64 * 1024):
         """读 JSON 请求体。非法/超长一律返回 {}，交给业务层报校验错。"""
@@ -531,7 +560,7 @@ class Handler(BaseHTTPRequestHandler):
                             "total": watchlist.count_rows(),
                             "matched": watchlist.count_rows(kw, focus_only) if (kw or focus_only) else len(rows),
                             "db": watchlist.db_label(),
-                            "can_write": _is_local(self.client_address[0]) or bool(config.REMOTE_WRITE)})
+                            "can_write": _can_write(self.client_address[0])})
             except Exception as e:  # noqa: BLE001
                 status, body = watch_api_error(e)
                 self._json(body, status)
@@ -547,7 +576,7 @@ class Handler(BaseHTTPRequestHandler):
                             "summary": alphaairdrop.summary(rows),
                             "chains": alphaairdrop.chains(),
                             "collect": ALPHA_COLLECT,
-                            "canWrite": _is_local(self.client_address[0]) or bool(config.REMOTE_WRITE),
+                            "canWrite": _can_write(self.client_address[0]),
                             "db": alphaairdrop.db_label()})
             except Exception as e:  # noqa: BLE001
                 status, body = watch_api_error(e)
@@ -564,7 +593,7 @@ class Handler(BaseHTTPRequestHandler):
                 "port": self.server.server_address[1],
                 "runs": store.run_count(),
                 "local": local,
-                "can_write": local or bool(config.REMOTE_WRITE),
+                "can_write": _can_write(self.client_address[0]),
                 "coinglass_sync": dict(CG_SYNC),
                 "auto_collect": dict(AUTO_COLLECT_SCHED),
             })
@@ -582,29 +611,29 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         if u.path == "/api/collect":
-            if not (_is_local(self.client_address[0]) or config.REMOTE_WRITE):
-                self._json({"ok": False, "msg": "采集只允许在本机发起"}, 403)
+            if not _can_write(self.client_address[0]):
+                self._json({"ok": False, "msg": "采集只允许在局域网内发起"}, 403)
                 return
             ok, msg = start_collect_async()
             self._json({"ok": ok, "msg": msg, "state": LAST_COLLECT}, 202 if ok else 429)
             return
         if u.path == "/api/stable/collect":
-            if not (_is_local(self.client_address[0]) or config.REMOTE_WRITE):
-                self._json({"ok": False, "msg": "采集只允许在本机发起"}, 403)
+            if not _can_write(self.client_address[0]):
+                self._json({"ok": False, "msg": "采集只允许在局域网内发起"}, 403)
                 return
             ok, msg = start_stable_async()
             self._json({"ok": ok, "msg": msg, "state": LAST_STABLE}, 202 if ok else 429)
             return
         if u.path == "/api/alpha/collect":
             if not self._can_write():
-                self._json({"ok": False, "msg": "采集只允许在运行服务的本机发起"}, 403)
+                self._json({"ok": False, "msg": "采集只允许在运行服务的本机或同一局域网发起"}, 403)
                 return
             ok, msg = start_alpha_collect_async()
             self._json({"ok": ok, "msg": msg, "state": ALPHA_COLLECT}, 202 if ok else 429)
             return
         if u.path == "/api/stable/watch":
-            if not (_is_local(self.client_address[0]) or config.REMOTE_WRITE):
-                self._json({"ok": False, "msg": "切换监控只允许在本机发起"}, 403)
+            if not _can_write(self.client_address[0]):
+                self._json({"ok": False, "msg": "切换只允许在局域网内发起"}, 403)
                 return
             raw = (q.get("enabled") or [""])[0].strip().lower()
             if raw not in ("0", "1", "true", "false", "on", "off"):
@@ -615,7 +644,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if u.path == "/api/watchlist":
             if not self._can_write():
-                self._json({"ok": False, "msg": "增删改只允许在运行服务的本机发起"}, 403)
+                self._json({"ok": False, "msg": "增删改只允许在局域网内发起"}, 403)
                 return
             body = self._body()
             try:
@@ -645,7 +674,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404, "not found")
             return
         if not self._can_write():
-            self._json({"ok": False, "msg": "修改只允许在运行服务的本机发起"}, 403)
+            self._json({"ok": False, "msg": "修改只允许在局域网内发起"}, 403)
             return
         body = self._body()
         try:
@@ -666,7 +695,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404, "not found")
             return
         if not self._can_write():
-            self._json({"ok": False, "msg": "删除只允许在运行服务的本机发起"}, 403)
+            self._json({"ok": False, "msg": "删除只允许在局域网内发起"}, 403)
             return
         try:
             import watchlist
@@ -704,7 +733,8 @@ def main(collect_on_start=False):
             print("局域网访问:   没探测到私有网段地址，检查下 WiFi 是否连上", flush=True)
         print("  · 手机/别的电脑要在同一个 WiFi 下", flush=True)
         print("  · 首次启动若弹出防火墙提示，必须选「允许」", flush=True)
-        print("  · 局域网访客只能看，采集仍限本机；看板无鉴权，别映射到公网", flush=True)
+        print(f"  · 手机同 WiFi 打开即可读写（TRUST_LAN={config.TRUST_LAN}）；"
+              f"公网 IP {'也放行' if config.REMOTE_WRITE else '只读'}，看板无鉴权，别映射到公网", flush=True)
     else:
         print(f"仅本机可访问（host={a.host}）", flush=True)
     if collect_on_start:

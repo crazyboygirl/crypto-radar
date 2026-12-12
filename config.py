@@ -17,9 +17,11 @@ DB = Path(os.environ.get("RADAR_DB") or (DATA / "radar.db"))
 HOST = "0.0.0.0"
 PORT = 9811
 
-# 局域网访问时，「采集一次」这种写操作默认只允许本机发起。
-# 原因：它要打外部 API 并写库，不该让同一 WiFi 下任何人都能触发。
-# 想在别的机器上点采集，改成 True（看板本身没有任何鉴权，谨慎）。
+# 写操作（采集 / 增删改地址 / 切开关）的闸门，分三档：
+#   TRUST_LAN   = True  → 本机 + 同一局域网的私网地址（手机连同一个 WiFi）都能写，默认开
+#   REMOTE_WRITE = True → 连公网 IP 也能写（看板没有鉴权，除非做了内网穿透否则别开）
+# 判定只看 TCP 源地址，不认 X-Forwarded-For（可以被随便伪造）。
+TRUST_LAN = True
 REMOTE_WRITE = False
 
 # ---------- 标的 ----------

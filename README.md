@@ -41,15 +41,46 @@ python3 radar.py stable-loop    # 常驻，每半小时抓一次稳定币价格
 局域网访问:   http://192.168.3.8:9811
 ```
 
-手机连同一个 WiFi，浏览器输入第二个地址即可。三点注意：
+手机连同一个 WiFi，浏览器输入第二个地址即可，**采集 / 新增 / 修改 / 删除都能在手机上直接操作**。三点注意：
 
 - **首次启动 macOS 可能弹防火墙提示，必须选「允许」**，否则局域网连不上（只选"拒绝"过的话，去「系统设置 → 网络 → 防火墙 → 选项」里把 Python 加回来）。
-- **局域网访客只能看，不能采集。** `POST /api/collect` 会打外部 API 并写库，默认只允许本机（127.0.0.1）发起，远程请求返回 403，按钮显示「只读浏览」。想在别的机器上点采集，把 `config.REMOTE_WRITE = True`——但看板本身没有任何鉴权，同一 WiFi 下谁都能打开。
+- **写权限按来源地址分三档**（`server._can_write`，只看 TCP 源地址，不认 `X-Forwarded-For`——那个头能随便伪造）：
+  1. **本机** 127.0.0.1 / ::1 → 可写；
+  2. **同一局域网** 私网地址（192.168.x / 10.x / 172.16-31.x、169.254.x、IPv6 fe80:: / fc00::、以及 `::ffff:` 映射形式）→ 可写，
+     由 `config.TRUST_LAN = True` 控制，手机就是走这一档；
+  3. **公网 IP**（含内网穿透）→ 只读，要放开才改 `config.REMOTE_WRITE = True`。
+  判定工具函数都在 `server.py`：`_is_local` / `_is_lan` / `_can_write`。只读时页面顶部会显示一条红色提示条说明原因，
+  不会出现"按钮点了没反应"——手机端侧栏状态灯本来就隐藏，没这条横幅用户根本不知道是被拦了。
 - **不要做端口映射到公网。** 没有登录、没有 token，暴露出去等于把持仓判断公开。
+
+> 2026-12-13 之前的行为：写操作只认 127.0.0.1，手机连同一个 WiFi 点采集/添加一律 403，按钮还只是变灰，
+> 表现就是「手机上所有功能都用不了」。
 
 想恢复成只给本机用，把 `config.HOST` 改回 `"127.0.0.1"`，或启动时 `--host 127.0.0.1`。
 
 IP 变了一般是路由器重新分配了地址，重开服务看新打印的地址；想固定就在路由器里给这台机绑 MAC。
+
+## 手机浏览器适配
+
+`web/index.html` 只有一个断点体系：`≤900px` 收窄布局，`≤700px` 做手机专门适配（**只改前端，刷新即生效**）。
+
+- **顶部导航**：≤700px 时品牌独占一行，三个导航项等分一行铺满，不再需要横向刨；
+  ≤900px 时侧栏已折成顶部横条，`.side-foot` 状态灯会隐藏 —— 所以只读状态改由顶部的红色提示条 `#roBanner` 承担。
+- **不允许 iOS 聚焦缩放**：`input/select/textarea{font-size:16px}`。iOS Safari 在字号 <16px 的输入框上聚焦会强制放大整页，
+  放大后点哪儿都像点偏了，这是"手机上点不了"的常见假象之一。
+- **触控目标**：按钮 `min-height:40px`（小号 32px）、`touch-action:manipulation` 去掉 300ms 双击缩放延迟；
+  弹窗 `.mask` 在手机上改成底部抽屉（`align-items:flex-end`，最大高 88vh 可滚），拇指够得着，`env(safe-area-inset-bottom)` 避开 Home 条。
+- **表格横滑**：两个表都是 `min-width:900px` 放在 `.wtable-wrap{overflow-x:auto}` 里，手机上左右滑；
+  上方常驻一行 `.swipe` 提示「← 左右滑动表格可看全部列 →」，否则用户以为列被删了。
+- **概览卡片**：`.astats` 在手机上固定两列（2×2 + 链分布整行）。
+- **脚本报错不再静默**：`window.onerror` / `unhandledrejection` 会把错误直接顶到 `#roBanner`。
+  手机上只要 JS 抛一次错，后面的 `addEventListener` 就全没绑上，表现同样是「所有按钮都点不动」——
+  这条横幅能立刻区分「被服务端拦了」和「脚本挂了」。
+
+**验证手法**（headless Chrome 有 500px 最小窗口宽，直接 `--window-size=390` 量不到真机宽度）：
+起一个同源的 `web/_probe390.html`，里面放一个 `width:390px` 的 iframe 指向 `/#alpha`，等 2.5s 后在同源 iframe 里
+遍历所有 `button/input/select/.nav-item`，用 `elementFromPoint` 比对中心点命中谁 —— 能查出浮层遮挡（BLOCKED）、
+`disabled` 状态、`scrollWidth > clientWidth` 的横向溢出，还能真的 `.click()` 一遍验证事件是否绑上。临时文件用完即删。
 
 ---
 
@@ -217,7 +248,7 @@ Sorsa 成功时**只用 X、不混源**（阈值是按单一语料标的，混�
 | GET | `/api/latest` | 最新快照（含 layers、veto、errors） |
 | GET | `/api/history?days=90` | 历史点，每天取最后一次 |
 | GET | `/api/health` | 存活检查，含 `local` / `can_write`（前端据此决定采集按钮是否可用） |
-| POST | `/api/collect` | 触发一次采集（异步；429=上一轮未完成，403=非本机发起） |
+| POST | `/api/collect` | 触发一次采集（异步；429=上一轮未完成，403=来源既不是本机也不在局域网） |
 | GET | `/api/watchlist` | 监控地址列表。可选 `?q=关键词`（地址/备注/标签模糊匹配，大小写不敏感）、`?focus=1`（只看重点关注）；返回 `rows` / `count` / `total`（全表）/ `matched` / `query` / `focusOnly` / `db` / `can_write` |
 | POST | `/api/watchlist` | 新增，JSON `{address, remark, tag, status, focused}`；409=地址重复，400=校验失败 |
 | PUT | `/api/watchlist/<id>` | 修改（同上字段，`tag` / `status` / `focused` 可省略＝不改该列）；404=不存在 |
@@ -265,7 +296,8 @@ RADAR_DB=/tmp/test.db python3 radar.py collect
   那时环境里没有 source 过的变量。错误信息里不带密码。
 - **pymysql 延迟导入**：没装时雷达页照常跑，只有 `/api/watchlist` 返回 503 + `code=nopymysql`，
   页面提示区显示原因。`pip3 install pymysql` 即可。
-- **写操作与采集同一道闸**：增/改/删只允许本机发起（`REMOTE_WRITE` 可放开），局域网访客只读。
+- **写操作与采集同一道闸**：本机 + 同一局域网（手机）可写，公网只读；闸门是 `server._can_write`，
+  由 `config.TRUST_LAN`（局域网）与 `config.REMOTE_WRITE`（公网）两级开关控制。
   前端按 `/api/watchlist.can_write` 禁用按钮。
 - **全部参数化 SQL**（`%s` 占位），不做字符串拼接；用户输入经 `esc()` 转义后才拼进 HTML。
 - **`tag` / `status` / `focused` 省略≠清零**：`PUT` 不带这些字段时不动对应列，避免「只改备注」把停用的
@@ -410,7 +442,7 @@ python3 alphaairdrop.py drop     # 删表（改了表结构才用，会丢数据
 
 页面每 1 秒轮询 `GET /api/alpha/collect`（独立端点，**不重拉 408 行数据**，页码和筛选都不会被冲掉），
 按钮上实时显示「采集中 12/64」，完成后 toast「采集完成：383 期 / 408 行 · 新增 2 期」并自动刷新列表。
-采集只允许本机发起（`canWrite=false` 时按钮置灰），且同一时刻只允许一轮（429）。
+采集对本机与同一局域网开放（`canWrite=false` 时按钮置灰并在顶部显示只读提示条），且同一时刻只允许一轮（429）。
 
 ---
 
@@ -514,6 +546,15 @@ CoinGlass 网页比 Coinucation 早一个交易日。`server.main()`（`radar.py
   增改删仍然全部走二次确认（弹窗按「旧 → 新」对比重点状态）。
   **注意**：查询和重点筛选都在 SQL 侧完成，不要退化成前端过滤——前端只拿到 LIMIT 500 的窗口，
   在库里过滤才是准的。`status`/`focused` 在 `PUT` 里都是「不传＝不改」，别写成默认 0。
+- 2026-12-13 手机端能操作了 + 手机浏览器适配：① 根因是写操作闸门只认 127.0.0.1，
+  手机经 `http://192.168.x.x:9811` 进来时源地址是私网 IP，`POST` 一律 403、按钮只是变灰（手机端侧栏状态灯又隐藏），
+  表现就是「所有功能都点不了」。现在 `_can_write` = 本机 ∪ 私网（`config.TRUST_LAN=True`）∪ `REMOTE_WRITE`，
+  公网 IP 仍然只读；实测同一台机走局域网 IP：`/api/watchlist` 新增→删除、`POST /api/alpha/collect` 都返回 200/202。
+  ② 只读时页面顶部出现红色提示条（含「连同一个 WiFi / 用局域网地址打开」的解法），不再是无声的灰按钮。
+  ③ ≤700px 手机适配：导航改两行等分、输入框 16px（防 iOS 聚焦放大整页）、按钮 40px 触控高度 +
+  `touch-action:manipulation`、弹窗改底部抽屉 + 安全区、表格 `min-width:900px` 横滑并加常驻横滑提示、卡片固定两列。
+  ④ `window.onerror` / `unhandledrejection` 把脚本错误顶到提示条，区分「被拦」与「脚本挂了」。
+  **改 server.py / config.py 需重启服务，前端刷新即可。**
 - 2026-12-13 统计口径纠错「期 vs 行」：概览卡片原先把 `summary.total`（行数 408）当「总期数」显示，
   而最新期号才 401 —— 行数比期号还大，一眼就假。现改为：`summary.periods` = `config_sequence`
   去重后的期数（**盲盒一期多币只算 1 期**，383 = 364 普通 + 19 盲盒），`latestSeq` = 最新期号 401，
@@ -568,7 +609,7 @@ CoinGlass 网页比 Coinucation 早一个交易日。`server.main()`（`radar.py
   【币圈雷达】（内含【底部雷达】/【数字货币】子标签，位置与内容不变，右上角操作随子标签切换）
   与【币圈监控】（新建空白页，仅占位、未接任何数据源）。路由用 hash：`#radar` / `#stable` / `#monitor`，
   老链接 `#stable` 仍直接落在数字货币子标签。≤900px 时侧栏折叠成顶部横条。
-  侧栏底部状态灯读 `/api/health.can_write` 显示「本机模式/只读模式」。**只改 `web/index.html`，刷新即可。**
+  侧栏底部状态灯读 `/api/health.can_write` 显示「可操作 · 本机/同局域网」或「只读模式 · 公网访客」。**只改 `web/index.html`，刷新即可。**
 - 2026-12-12 稳定币定时监控可在页面开关：数字货币子标签加了「定时监控」拨钮。
   **Python 线程无法从外部安全 kill**，所以关掉是让 `stable-scheduler` 到点时检查
   `STABLE_SCHED["watch"]`，False 就跳过采集+QQ推送（线程仍空转、next_at 照常推进，

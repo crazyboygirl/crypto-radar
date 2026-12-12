@@ -350,6 +350,72 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
   .layer-h .name{width:64px;font-size:14px}
   .layer-h .w{display:none}
 }
+
+/* ---------- 只读提示条（手机/公网进来时说明为什么按钮点不动） ---------- */
+.robanner{
+  display:none;align-items:flex-start;gap:8px;flex-wrap:wrap;
+  background:rgba(224,41,63,.055);border:1px solid rgba(224,41,63,.28);color:var(--bad);
+  border-radius:9px;padding:10px 12px;font-size:12px;line-height:1.65;margin-bottom:14px;
+}
+.robanner.show{display:flex}
+.robanner b{font-weight:600}
+.robanner span{color:var(--muted);font-size:11.5px}
+/* 窄屏表格横滑提示 */
+.swipe{display:none;font-size:11px;color:var(--dim);padding:2px 0 6px}
+
+/* ---------- 手机浏览器（≤700px）：别缩放、别点错、按钮够大 ---------- */
+@media(max-width:700px){
+  .main{padding:14px 12px 72px}
+  /* 顶部导航：品牌一行、三个导航项等分一行，不用横向刨 */
+  .side{flex-direction:column;align-items:stretch;gap:8px;padding:10px 12px 11px}
+  .brand{width:100%;display:flex;align-items:baseline;gap:8px}
+  .brand h1{font-size:15px}
+  .brand span{margin-top:0;font-size:9px}
+  .nav{width:100%;gap:6px}
+  .nav-item{flex:1;justify-content:center;padding:8px 6px}
+  .nav-item .ni-t{font-size:12.5px}
+  .page-head{gap:10px;margin-bottom:14px}
+  .page-head h2{font-size:16px}
+  .page-sub{font-size:11px}
+  .page-actions{width:100%;gap:8px}
+  .page-actions .upd{margin-right:auto;font-size:11px}
+  .panel{padding:13px;border-radius:10px}
+  .astats{grid-template-columns:1fr 1fr;gap:8px}
+  .astat{padding:9px 10px}
+  .astat .v{font-size:17px}
+  /* 字号 <16px 时 iOS Safari 一聚焦就强制放大整页，之后怎么点都像点偏了 */
+  input,select,textarea{font-size:16px!important}
+  .winput{padding:10px 12px}
+  .winput.mono{font-size:13px}
+  /* 触控目标 ≥40px，并去掉 300ms 双击缩放延迟 */
+  button{min-height:40px;padding:9px 14px;font-size:13px;touch-action:manipulation}
+  button.sm{min-height:32px;padding:6px 10px;font-size:12px}
+  .nav-item{min-height:40px}
+  .wcheck{min-height:32px}
+  .wsearch{gap:8px}
+  .wsearch .winput{flex:1 1 150px;max-width:none}
+  .wsearch button{flex:0 0 auto}
+  .wsearch #aChain{flex:1 1 100%!important;max-width:none!important}
+  .wsearch .skey{display:none}
+  .wform{grid-template-columns:1fr;gap:8px}
+  .wtable{min-width:900px;font-size:11.5px}
+  .atable{min-width:900px}
+  .wtable th,.wtable td{padding:8px 8px}
+  .swipe{display:block}
+  .apager{gap:6px}
+  .apager button{min-width:38px;min-height:36px;padding:6px 9px}
+  .apager .pinfo{margin:0 4px}
+  /* 弹窗改成底部抽屉，拇指够得着 */
+  .mask{padding:0;align-items:flex-end}
+  .dlg{max-width:none;max-height:88vh;overflow:auto;border-radius:14px 14px 0 0}
+  .dlg-h{padding:16px 16px 0;font-size:15px}
+  .dlg-b{padding:8px 16px 12px}
+  .dlg-f{padding-bottom:calc(12px + env(safe-area-inset-bottom))}
+  .toast{left:12px;right:12px;bottom:calc(18px + env(safe-area-inset-bottom));
+    transform:translateY(16px);text-align:center;max-width:none}
+  .toast.show{transform:none}
+  footer{font-size:10.5px}
+}
 </style>
 </head>
 <body>
@@ -378,13 +444,20 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
     </nav>
     <div class="side-foot">
       <div class="sf-row"><i id="sfDot"></i><span id="sfTxt">连接中…</span></div>
-      <div>采集只能由运行服务的本机发起</div>
+      <div>本机与同一 WiFi 的手机都能采集；公网访问只读</div>
     </div>
   </aside>
 
   <!-- 右侧内容区 -->
   <main class="main">
   <div class="main-inner">
+
+  <!-- 只读提示条：手机进来看不到侧栏状态灯，必须在这里说清为什么点不动 -->
+  <div class="robanner" id="roBanner">
+    <b id="roTitle">只读模式</b>
+    <span id="roText">当前访问来源不在运行服务的本机或同一局域网内，采集 / 新增 / 修改 / 删除都已禁用。
+      把手机和电脑连到同一个 WiFi，用启动日志里打印的 http://192.168.x.x:9811 打开就能操作。</span>
+  </div>
 
   <div class="view active" id="view-radar">
   <div class="page-head">
@@ -544,6 +617,7 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
         </label>
         <span class="skey">回车立即查 · Esc 清空</span>
       </div>
+      <div class="swipe">← 左右滑动表格可看全部列 →</div>
       <div class="wtable-wrap">
         <table class="wtable">
           <thead>
@@ -560,7 +634,7 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
 
     <footer>
       数据存放在本机 MySQL 的 <b>crypto_radar.monitor_addresses</b> 表：id / 地址 / 备注 / 标签 / 状态 / 重点关注 / 创建时间 / 修改时间。<br>
-      带 ★ 重点关注的地址置顶显示；可按地址、备注或标签查询，也可只看重点关注。增、改、删都只允许在运行服务的本机发起，每次操作先弹确认框。
+      带 ★ 重点关注的地址置顶显示；可按地址、备注或标签查询，也可只看重点关注。增、改、删对本机与同一局域网的设备开放，每次操作先弹确认框。
     </footer>
   </div><!-- /view-monitor -->
 
@@ -597,6 +671,7 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
         </select>
         <span class="skey">一期一行 · 输入即筛</span>
       </div>
+      <div class="swipe">← 左右滑动表格可看全部列 →</div>
       <div class="wtable-wrap">
         <table class="wtable atable">
           <thead>
@@ -649,24 +724,47 @@ const LAYER_ICON = {leverage:'杠杆', valuation:'估值', sentiment:'情绪', c
 
 let current = null;
 let polling = false;
-let CAN_WRITE = true;   // 服务端 /api/health 返回后修正：局域网访客只能看
+let CAN_WRITE = true;   // 服务端 /api/health 返回后修正：本机/同局域网可写，公网只读
+
+// 只读提示条：手机端侧栏状态灯是隐藏的，不给提示用户只会觉得「点了没反应」
+function showReadonly(on, why, title){
+  const box = $('#roBanner');
+  if (!box) return;
+  box.classList.toggle('show', !!on);
+  if (!on) return;
+  const t = $('#roTitle'), d = $('#roText');
+  if (title && t) t.textContent = title;
+  if (why && d) d.textContent = why;
+}
+
+// 手机上只要脚本抛一次错，后面的按钮绑定就全断，表现就是「点了没反应」。
+// 别让它静默：直接把错误顶到页面最上面。
+window.addEventListener('error', e => {
+  showReadonly(true, `页面脚本出错：${e.message || '未知错误'}（${e.filename || ''}:${e.lineno || 0}）。`
+    + '按钮会失灵，刷新试试；一直报就把这句发我。', '脚本出错');
+});
+window.addEventListener('unhandledrejection', e => {
+  const m = (e.reason && (e.reason.message || e.reason)) || '未知错误';
+  showReadonly(true, `页面脚本出错：${m}。按钮会失灵，刷新试试。`, '脚本出错');
+});
 
 async function detectWrite(){
   try{
-    const r = await fetch('/api/health');
+    const r = await fetch('/api/health', {cache: 'no-store'});
     const h = await r.json();
     CAN_WRITE = !!h.can_write;
     setSideState(CAN_WRITE);
+    showReadonly(!CAN_WRITE);
     if (!CAN_WRITE){
       const btn = $('#btn');
       btn.disabled = true; btn.textContent = '只读浏览';
-      btn.title = '采集只能在运行服务的本机发起';
+      btn.title = '采集只能在本机或同一局域网发起';
       const b2 = $('#btnStable');
-      if (b2){ b2.disabled = true; b2.title = '采集只能在运行服务的本机发起'; }
+      if (b2){ b2.disabled = true; b2.title = '采集只能在本机或同一局域网发起'; }
       const ba = $('#btnAlphaCollect');
-      if (ba){ ba.disabled = true; ba.title = '采集只能由运行服务的本机发起'; }
+      if (ba){ ba.disabled = true; ba.title = '采集只能由运行服务的本机或同一局域网设备发起'; }
       const sw = $('#swStableWatch');
-      if (sw){ sw.disabled = true; sw.title = '切换只能在运行服务的本机发起'; }
+      if (sw){ sw.disabled = true; sw.title = '切换只能在本机或同一局域网发起'; }
     }
   }catch(e){ setSideState(null); /* 拿不到就当可写，后端还有一道闸 */ }
 }
@@ -676,8 +774,8 @@ function setSideState(ok){
   const dot = $('#sfDot'), txt = $('#sfTxt');
   if (!dot || !txt) return;
   dot.classList.toggle('ro', ok !== true);
-  txt.textContent = ok === true ? '本机模式 · 可采集'
-                  : ok === false ? '只读模式 · 局域网访客'
+  txt.textContent = ok === true ? '可操作 · 本机/同局域网'
+                  : ok === false ? '只读模式 · 公网访客'
                   : '服务状态未知';
 }
 
@@ -941,11 +1039,11 @@ function setPolling(){
 
 $('#btn').onclick = async () => {
   const btn = $('#btn');
-  if (!CAN_WRITE){ toast('采集只允许在运行服务的本机发起'); return; }
+  if (!CAN_WRITE){ toast('采集只允许在运行服务的本机或同一局域网发起'); return; }
   btn.disabled = true; btn.textContent = '启动中…';
   try{
     const r = await fetch('/api/collect', {method:'POST'});
-    if (r.status === 403){ toast('采集只允许在运行服务的本机发起'); resetBtn(); return; }
+    if (r.status === 403){ toast('采集只允许在运行服务的本机或同一局域网发起'); resetBtn(); return; }
     if (r.status === 429){ toast('上一轮还在跑，稍等'); resetBtn(); return; }
     setPolling();
   }catch(e){
@@ -1120,19 +1218,19 @@ function pollStable(){
   setTimeout(tick, 1200);
 }
 $('#btnStable').onclick = async () => {
-  if (!CAN_WRITE){ toast('采集只允许在运行服务的本机发起'); return; }
+  if (!CAN_WRITE){ toast('采集只允许在运行服务的本机或同一局域网发起'); return; }
   const btn = $('#btnStable');
   btn.disabled = true; btn.textContent = '启动中…';
   try{
     const r = await fetch('/api/stable/collect', {method:'POST'});
-    if (r.status === 403){ toast('采集只允许在本机发起'); btn.disabled = !CAN_WRITE; btn.textContent='采集一次'; return; }
+    if (r.status === 403){ toast('采集只允许在局域网内发起'); btn.disabled = !CAN_WRITE; btn.textContent='采集一次'; return; }
     if (r.status === 429){ toast('采集进行中，稍等'); btn.disabled = !CAN_WRITE; btn.textContent='采集一次'; return; }
     pollStable();
   }catch(e){ toast('请求失败'); btn.disabled = !CAN_WRITE; btn.textContent='采集一次'; }
 };
 $('#swStableWatch').addEventListener('change', async (e) => {
   const box = e.target;
-  if (!CAN_WRITE){ box.checked = !box.checked; toast('切换只允许在运行服务的本机发起'); return; }
+  if (!CAN_WRITE){ box.checked = !box.checked; toast('切换只允许在本机或同一局域网发起'); return; }
   const want = box.checked;
   box.disabled = true;                       // 请求期间锁住，避免连点
   try{
@@ -1331,7 +1429,7 @@ function formHtml(f, before){
 }
 
 async function addRow(){
-  if (!WATCH_WRITE){ wHint('只读模式：写入只能在运行服务的本机发起', true); return; }
+  if (!WATCH_WRITE){ wHint('只读模式：写入只对本机与同局域网开放，当前来源不在其中', true); return; }
   const f = readForm();
   const err = clientCheck(f);
   if (err){ wHint(err, true); return; }
@@ -1705,7 +1803,7 @@ function setAlphaCollectUI(st){
     b.disabled = alphaCanWrite === false;
     b.textContent = '采集';
     b.title = alphaCanWrite === false
-      ? '采集只允许在运行服务的本机发起'
+      ? '采集只允许在运行服务的本机或同一局域网发起'
       : '从币安 query-alpha-airdrop 接口拉取最新数据，整表覆盖写入数据库';
   }
 }
