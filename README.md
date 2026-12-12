@@ -427,6 +427,14 @@ python3 alphaairdrop.py drop         # 删表（改了表结构才用，会丢�
   门槛 / 扣分 / 每人 / 额度 / **领取开始** / **领取结束** / 状态。两个时间列都是「日期一行 + 时刻一行」，
   两列并排也只占一列宽度。`min-width:986px` + 外层 `overflow-x:auto`，
   1440 / 1366 宽屏都能完整放下，更窄就整体横向滚动。
+- **前三列固定**：期号 / 项目 / 代币三列 `position:sticky` 钉在左边，横向滑动时只有后面 9 列动，
+  滑到最右也知道自己在看哪一期。实现要点（`syncAlphaSticky()`）：
+  ① 只有 `.wtable-wrap` 真的溢出（`scrollWidth - clientWidth > 2`）才给表格加 `.can-scroll`，
+  宽屏下这套规则完全不生效，不会平白多一条分界线；
+  ② `left` 偏移取 JS 量到的前三列实际宽度写进 `--aL2` / `--aL3`，列宽随内容变化也不会错位；
+  ③ 只在页面可见时量（`display:none` 下宽度全是 0，写成 0px 会让三列叠在一起）；
+  ④ sticky 单元格必须实心背景，`.atable` 用 `border-collapse:separate` + `border-spacing:0`
+  （collapsed 表格里 sticky 单元格边框不跟内容走），右边一条 `border-right` + 阴影 + 12px 白渐隐做分界。
 - **盲盒标记**：库里的 `config_name` 是 `ELSA（盲盒）`，前端把后缀拆成金色小徽章显示，搜索仍按完整名字
   命中（搜「盲盒」能一次捞出全部 44 行）。每人数量只显示 level0 基础档，鼠标悬停看三档明细。
 - **为什么本地筛而不走 SQL**：408 行一次拉完约 210 KB，本地 `filter` 是微秒级；走接口每敲一个字要
@@ -559,6 +567,11 @@ CoinGlass 网页比 Coinucation 早一个交易日。`server.main()`（`radar.py
   增改删仍然全部走二次确认（弹窗按「旧 → 新」对比重点状态）。
   **注意**：查询和重点筛选都在 SQL 侧完成，不要退化成前端过滤——前端只拿到 LIMIT 500 的窗口，
   在库里过滤才是准的。`status`/`focused` 在 `PUT` 里都是「不传＝不改」，别写成默认 0。
+- 2026-12-13 Alpha 表格前三列固定：期号 / 项目 / 代币 `position:sticky`，横向滑动时只有后面 9 列动。
+  `syncAlphaSticky()` 量出前三列实际宽度写进 `--aL2/--aL3`，按「真的溢出了」才加 `.can-scroll`；
+  `.atable` 改 `border-collapse:separate`（collapsed 下 sticky 单元格边框不跟内容走），
+  右缘 `border-right` + 阴影 + 12px 白渐隐做分界。手机 390 宽实测：卷到 260px 时前三列
+  left 恒为 26/72/170，整页 `scrollWidth` 仍等于视口宽（没有把页面撑宽）。
 - 2026-12-13 采集不再写 CSV：MySQL 是唯一真相，`collect()` / `collect_new()` 的 `update_csv` 默认改为 `False`，
   采集流程里没有任何文件 IO（之前每次增量有新增就整表导出重建 CSV，还为了「逐字节一致」维护
   `_csv_cell` 的 Decimal→float 转换，纯属自找麻烦）。`data/alpha_airdrop_contracts.csv` 保留为

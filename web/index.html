@@ -257,7 +257,7 @@ button.sm{padding:4px 10px;font-size:11.5px;border-radius:6px}
   color:var(--gold);background:rgba(212,160,60,.12);border:1px solid rgba(212,160,60,.32)}
 .atable tr.isbox .nm{max-width:150px}
 .atable .sym{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;
-  color:var(--gold);font-weight:500;white-space:nowrap}
+  color:var(--gold);font-weight:500;white-space:nowrap;padding-right:18px}
 .atable .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .atable .addr{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;
   color:var(--muted);word-break:break-all;line-height:1.5;min-width:230px;max-width:236px}
@@ -269,6 +269,38 @@ button.sm{padding:4px 10px;font-size:11.5px;border-radius:6px}
 .atable .ch b{font-weight:500;font-size:11.5px}
 .atable .ch i{display:block;font-style:normal;font-size:10px;color:var(--dim)}
 .atable td:last-child,.atable th:last-child{white-space:nowrap;padding-right:14px}
+/* 前三列（期号 / 项目 / 代币）固定，后面的列横向滑动。
+   ① `.can-scroll` 由 JS 根据「真的溢出了」才打上，宽屏下这套规则完全不生效；
+   ② left 偏移取 JS 量到的前三列实际宽度（--aL2 / --aL3），列宽随内容变化也不会错位；
+   ③ collapsed 表格里 sticky 单元格的背景会被相邻格穿透，这里改 separate + spacing 0
+      （每格只画 bottom 一条边，视觉和 collapse 一致）；
+   ④ sticky 单元格必须是实心背景，否则滚动时后面的文字会透出来。 */
+.atable{border-collapse:separate;border-spacing:0}
+.atable.can-scroll th:nth-child(-n+3),
+.atable.can-scroll td:nth-child(-n+3){
+  position:sticky;z-index:2;background:var(--card);
+}
+.atable.can-scroll th:nth-child(-n+3){z-index:3}
+.atable.can-scroll th:nth-child(1),.atable.can-scroll td:nth-child(1){left:0;min-width:46px}
+.atable.can-scroll th:nth-child(2),.atable.can-scroll td:nth-child(2){left:var(--aL2,52px)}
+.atable.can-scroll th:nth-child(3),.atable.can-scroll td:nth-child(3){
+  left:var(--aL3,208px);min-width:74px;
+  border-right:1px solid var(--line);            /* 固定区与滑动区的分界线，跟着 sticky 一起走 */
+  box-shadow:8px 0 8px -7px rgba(16,24,40,.2);
+}
+.atable.can-scroll th:nth-child(2),.atable.can-scroll td:nth-child(2){min-width:98px}
+.atable.can-scroll tbody tr:hover td:nth-child(-n+3){background:var(--card2)}
+.atable.can-scroll tbody tr.isbox td:nth-child(-n+3){background:var(--card)}
+/* 分界线外再铺一层 11px 渐隐：滚过去的内容在边界处被硬切会露出半截字符，看着像渲染错 */
+.atable.can-scroll th:nth-child(3)::after,
+.atable.can-scroll td:nth-child(3)::after{
+  content:'';position:absolute;top:0;bottom:-1px;right:-12px;width:12px;pointer-events:none;
+  background:linear-gradient(90deg,rgba(255,255,255,.96),rgba(255,255,255,0));
+}
+.atable.can-scroll tbody tr:hover td:nth-child(3)::after{
+  background:linear-gradient(90deg,rgba(247,248,250,.96),rgba(247,248,250,0));
+}
+.atable.can-scroll tbody tr:last-child td:nth-child(-n+3){border-bottom:none}
 .apager{display:flex;align-items:center;justify-content:center;gap:5px;padding:14px 0 2px;flex-wrap:wrap}
 .apager .pinfo{font-size:11.5px;color:var(--dim);margin:0 8px;font-variant-numeric:tabular-nums}
 .apager button[disabled]{opacity:.42;cursor:not-allowed}
@@ -1054,6 +1086,7 @@ $('#btn').onclick = async () => {
 
 window.addEventListener('resize', () => {
   if (current && current.layers) loadHistory();
+  syncAlphaSticky();      // 窗口变宽可能不再溢出，要把 sticky 撤掉；变窄则要重新量列宽
 });
 
 /* ---------- 导航切换：左侧一级导航 + 币圈雷达内的子标签 ---------- */
@@ -1069,7 +1102,7 @@ function setActiveView(name){
   if (el) el.classList.add('active');
   // 各页数据按需加载，不拖累雷达页首屏
   if (name === 'monitor') loadWatch();
-  if (name === 'alpha') loadAlpha();
+  if (name === 'alpha'){ loadAlpha(); syncAlphaSticky(); }
 }
 
 // 二级：底部雷达 / 数字货币，两个子视图各带自己的右上角操作组
@@ -1727,6 +1760,24 @@ function renderAlpha(){
     </tr>`).join('');
   }
   renderAlphaPager(total);
+  syncAlphaSticky();
+}
+
+// 前三列固定：量出「期号 / 项目 / 代币」的真实列宽写进 CSS 变量（--aL2 / --aL3），
+// 再按「是否真的溢出」决定要不要 sticky。只在可见时量——display:none 下宽度全是 0，
+// 写成 0px 会让三列叠在同一位置，滚动时糊成一团。
+function syncAlphaSticky(){
+  const table = document.querySelector('.atable');
+  if (!table) return;
+  const wrap = table.closest('.wtable-wrap');
+  const head = table.tHead && table.tHead.rows[0];
+  if (!wrap || !head || head.cells.length < 3) return;
+  const c1 = head.cells[0].getBoundingClientRect().width;
+  const c2 = head.cells[1].getBoundingClientRect().width;
+  if (c1 < 1 || c2 < 1) return;                 // 页面不可见，下次再量
+  table.style.setProperty('--aL2', Math.round(c1) + 'px');
+  table.style.setProperty('--aL3', Math.round(c1 + c2) + 'px');
+  table.classList.toggle('can-scroll', wrap.scrollWidth - wrap.clientWidth > 2);
 }
 
 // 本地筛选：408 行在内存里过滤，输入零延迟，不用每敲一个字就打一次库
