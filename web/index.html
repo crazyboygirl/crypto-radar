@@ -176,7 +176,7 @@ canvas{width:100%;display:block}
 .mon-line{font-size:11.5px;color:var(--dim);margin-bottom:14px}
 
 /* 币圈监控：地址表 */
-.wform{display:grid;grid-template-columns:1.1fr 1.3fr 96px 108px auto;gap:10px;align-items:center}
+.wform{display:grid;grid-template-columns:1.1fr 1.2fr 1fr 96px 108px auto;gap:10px;align-items:center}
 .winput{
   width:100%;min-width:0;padding:9px 11px;border:1px solid var(--line);border-radius:8px;
   background:var(--card2);color:var(--text);font:12.5px/1.5 inherit;transition:.15s;
@@ -197,7 +197,7 @@ button.sm{padding:4px 10px;font-size:11.5px;border-radius:6px}
 .wform-edit.on{display:flex}
 .wform-edit b{color:var(--text)}
 .wtable-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
-.wtable{width:100%;min-width:900px;border-collapse:collapse;font-size:12px}
+.wtable{width:100%;min-width:980px;border-collapse:collapse;font-size:12px}
 .wtable th{
   text-align:left;font-weight:500;color:var(--dim);font-size:11px;letter-spacing:.4px;
   padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap;
@@ -210,6 +210,14 @@ button.sm{padding:4px 10px;font-size:11.5px;border-radius:6px}
 .wtable .addr{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;
   word-break:break-all;line-height:1.55;max-width:330px;color:var(--text)}
 .wtable .rmk{color:var(--muted);word-break:break-word;max-width:210px}
+/* 标签：短名词，做成一个小胶囊，和状态/重点的徽章区分开。
+   单行不折行，超长才省略号（完整内容看 title） */
+.wtable .tg{min-width:80px;max-width:170px}
+.wtable .wtag{
+  display:inline-block;max-width:100%;font-size:11px;line-height:1.7;padding:1px 8px;border-radius:5px;
+  color:var(--text);background:rgba(16,24,40,.05);border:1px solid var(--line);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:top;
+}
 .wtable .time{color:var(--dim);font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .wtable .ops{text-align:right;white-space:nowrap}
 .wtable .ops button+button{margin-left:6px}
@@ -457,12 +465,14 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
 
     <div class="panel">
       <h3>新增监控地址</h3>
-      <div class="sub">0x 地址须为 0x + 40 位十六进制；同一地址不可重复；状态与重点关注随时可改</div>
+      <div class="sub">0x 地址须为 0x + 40 位十六进制；同一地址不可重复；标签、状态与重点关注随时可改</div>
       <div class="wform">
         <input id="wAddress" class="winput mono" placeholder="监控地址"
                maxlength="128" autocomplete="off" spellcheck="false">
         <input id="wRemark" class="winput" placeholder="备注（可选）：巨鲸 A / 项目金库 / 交易所热钱包"
                maxlength="255" autocomplete="off">
+        <input id="wTag" class="winput" placeholder="标签（可选）：交易所 / 金库 / 巨鲸"
+               maxlength="64" autocomplete="off" title="短名词分类，查询时可被搜到">
         <select id="wStatus" class="winput" title="1=启用（参与监控），0=停用">
           <option value="1">启用</option>
           <option value="0">停用</option>
@@ -485,9 +495,9 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
       <h3>监控列表<span class="wcount" id="wCount">0</span></h3>
       <div class="sub" id="wSub">共 0 条</div>
       <div class="wsearch">
-        <input id="wSearch" class="winput" type="search" placeholder="按地址名或备注查询"
+        <input id="wSearch" class="winput" type="search" placeholder="按地址 / 备注 / 标签查询"
                maxlength="128" autocomplete="off" spellcheck="false"
-               title="输入即搜（防抖 260ms）；回车或点「查询」立即查；Esc 清空">
+               title="输入即搜（防抖 260ms）；地址、备注、标签任一命中即返回；回车或点「查询」立即查；Esc 清空">
         <button id="btnWatchSearch" class="primary">查询</button>
         <button id="btnWatchClear" class="sm" title="清空查询" style="display:none">清空</button>
         <label class="wcheck" title="只看带 ★ 标记的地址">
@@ -499,7 +509,7 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
         <table class="wtable">
           <thead>
             <tr>
-              <th>#</th><th>地址</th><th>备注</th><th>状态</th><th>重点</th>
+              <th>#</th><th>地址</th><th>备注</th><th>标签</th><th>状态</th><th>重点</th>
               <th>创建时间</th><th>修改时间</th><th style="text-align:right">操作</th>
             </tr>
           </thead>
@@ -510,8 +520,8 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
     </div>
 
     <footer>
-      数据存放在本机 MySQL 的 <b>crypto_radar.monitor_addresses</b> 表：id / 地址 / 备注 / 状态 / 重点关注 / 创建时间 / 修改时间。<br>
-      带 ★ 重点关注的地址置顶显示；可按地址/备注查询，也可只看重点关注。增、改、删都只允许在运行服务的本机发起，每次操作先弹确认框。
+      数据存放在本机 MySQL 的 <b>crypto_radar.monitor_addresses</b> 表：id / 地址 / 备注 / 标签 / 状态 / 重点关注 / 创建时间 / 修改时间。<br>
+      带 ★ 重点关注的地址置顶显示；可按地址、备注或标签查询，也可只看重点关注。增、改、删都只允许在运行服务的本机发起，每次操作先弹确认框。
     </footer>
   </div><!-- /view-monitor -->
 
@@ -1166,6 +1176,8 @@ function renderWatch(){
       <td class="idx">${i + 1}</td>
       <td class="addr">${hl(r.address, q)}</td>
       <td class="rmk">${r.remark ? hl(r.remark, q) : '<span style="color:var(--dim)">—</span>'}</td>
+      <td class="tg">${r.tag ? `<span class="wtag" title="${esc(r.tag)}">${hl(r.tag, q)}</span>`
+                             : '<span style="color:var(--dim)">—</span>'}</td>
       <td>${stBadge(r.status)}</td>
       <td>${fcBadge(r.focused)}</td>
       <td class="time">${esc(r.createdAt)}</td>
@@ -1189,6 +1201,7 @@ function readForm(){
   return {
     address: $('#wAddress').value.trim(),
     remark: $('#wRemark').value.trim(),
+    tag: $('#wTag').value.trim(),
     status: $('#wStatus').value === '0' ? 0 : 1,
     focused: $('#wFocused').value === '1' ? 1 : 0,
   };
@@ -1200,12 +1213,14 @@ function clientCheck(f){
   if (/^0x/i.test(f.address) && !/^0x[0-9a-fA-F]{40}$/.test(f.address))
     return '0x 地址必须是 0x + 40 位十六进制';
   if (f.remark.length > 255) return '备注最长 255 个字符';
+  if (f.tag.length > 64) return '标签最长 64 个字符';
   return '';
 }
 function formHtml(f, before){
   const rmk = x => (x ? esc(x) : '（空）');
   return `<div class="k">地址</div><div class="addr">${esc(f.address)}</div>
     <div class="k">备注</div><div class="v">${before ? rmk(before.remark) + ' → ' + rmk(f.remark) : rmk(f.remark)}</div>
+    <div class="k">标签</div><div class="v">${before ? rmk(before.tag) + ' → ' + rmk(f.tag) : rmk(f.tag)}</div>
     <div class="k">状态</div><div class="v">${before ? stText(before.status) + ' → ' + stText(f.status) : stText(f.status)}</div>
     <div class="k">重点关注</div><div class="v">${before ? fcText(before.focused) + ' → ' + fcText(f.focused) : fcText(f.focused)}</div>`;
 }
@@ -1226,7 +1241,8 @@ async function addRow(){
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.msg || ('HTTP ' + r.status));
     toast('已添加');
-    $('#wAddress').value = ''; $('#wRemark').value = ''; $('#wStatus').value = '1';
+    $('#wAddress').value = ''; $('#wRemark').value = ''; $('#wTag').value = '';
+    $('#wStatus').value = '1';
     $('#wFocused').value = '0';
     // 新地址未必匹配当前查询词，顺手清掉查询，保证「刚加的这条」一定看得见
     if (watchQuery){ $('#wSearch').value = ''; watchQuery = ''; syncSearchUI(); }
@@ -1247,6 +1263,7 @@ function startEdit(id){
   watchEditing = id;
   $('#wAddress').value = r.address;
   $('#wRemark').value = r.remark || '';
+  $('#wTag').value = r.tag || '';
   $('#wStatus').value = String(r.status);
   $('#wFocused').value = String(r.focused);
   $('#wEditId').textContent = id;
@@ -1260,7 +1277,8 @@ function startEdit(id){
 function cancelEdit(quiet){
   watchEditing = null;
   $('#wEditBar').classList.remove('on');
-  $('#wAddress').value = ''; $('#wRemark').value = ''; $('#wStatus').value = '1';
+  $('#wAddress').value = ''; $('#wRemark').value = ''; $('#wTag').value = '';
+  $('#wStatus').value = '1';
   $('#wFocused').value = '0';
   renderWatch();
   if (!quiet) wHint('');
@@ -1273,6 +1291,7 @@ async function saveEdit(){
   const err = clientCheck(f);
   if (err){ wHint(err, true); return; }
   if (f.address === before.address && f.remark === (before.remark || '')
+      && f.tag === (before.tag || '')
       && f.status === before.status && f.focused === before.focused){
     wHint('内容没有变化，不需要保存', true); return;
   }
@@ -1308,6 +1327,7 @@ async function removeRow(id){
     title: '确认删除这条监控地址？', okText: '确认删除', danger: true,
     body: `<div class="k">地址</div><div class="addr">${esc(r.address)}</div>
       <div class="k">备注</div><div class="v">${r.remark ? esc(r.remark) : '（空）'}</div>
+      <div class="k">标签</div><div class="v">${r.tag ? esc(r.tag) : '（空）'}</div>
       <div style="margin-top:10px;color:var(--bad)">删除后不可恢复。</div>`,
   })) return;
   try{
@@ -1328,7 +1348,7 @@ $('#btnWatchAdd').onclick = addRow;
 $('#btnWatchSave').onclick = saveEdit;
 $('#btnWatchCancel').onclick = () => cancelEdit(false);
 $('#btnWatchRefresh').onclick = () => { wHint(''); loadWatch(); };
-['#wAddress', '#wRemark'].forEach(sel => {
+['#wAddress', '#wRemark', '#wTag'].forEach(sel => {
   $(sel).addEventListener('keydown', e => {
     if (e.key === 'Enter'){ e.preventDefault(); addRow(); }
   });

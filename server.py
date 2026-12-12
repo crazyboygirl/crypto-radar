@@ -556,6 +556,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 import watchlist
                 new_id = watchlist.create(body.get("address"), body.get("remark") or "",
+                                          body.get("tag") or "",
                                           body.get("status"), body.get("focused"))
                 self._json({"ok": True, "id": new_id, "msg": "已添加"}, 201)
             except Exception as e:  # noqa: BLE001
@@ -585,7 +586,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             import watchlist
             n = watchlist.update(rid, body.get("address"), body.get("remark") or "",
-                                 body.get("status"), body.get("focused"))
+                                 body.get("tag"), body.get("status"), body.get("focused"))
             if not n:
                 self._json({"ok": False, "msg": "记录不存在，可能已被删除", "code": "notfound"}, 404)
                 return

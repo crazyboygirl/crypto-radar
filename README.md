@@ -217,9 +217,9 @@ Sorsa 成功时**只用 X、不混源**（阈值是按单一语料标的，混�
 | GET | `/api/history?days=90` | 历史点，每天取最后一次 |
 | GET | `/api/health` | 存活检查，含 `local` / `can_write`（前端据此决定采集按钮是否可用） |
 | POST | `/api/collect` | 触发一次采集（异步；429=上一轮未完成，403=非本机发起） |
-| GET | `/api/watchlist` | 监控地址列表。可选 `?q=关键词`（地址/备注模糊匹配，大小写不敏感）、`?focus=1`（只看重点关注）；返回 `rows` / `count` / `total`（全表）/ `matched` / `query` / `focusOnly` / `db` / `can_write` |
-| POST | `/api/watchlist` | 新增，JSON `{address, remark, status, focused}`；409=地址重复，400=校验失败 |
-| PUT | `/api/watchlist/<id>` | 修改（同上字段，`status` / `focused` 可省略＝不改该列）；404=不存在 |
+| GET | `/api/watchlist` | 监控地址列表。可选 `?q=关键词`（地址/备注/标签模糊匹配，大小写不敏感）、`?focus=1`（只看重点关注）；返回 `rows` / `count` / `total`（全表）/ `matched` / `query` / `focusOnly` / `db` / `can_write` |
+| POST | `/api/watchlist` | 新增，JSON `{address, remark, tag, status, focused}`；409=地址重复，400=校验失败 |
+| PUT | `/api/watchlist/<id>` | 修改（同上字段，`tag` / `status` / `focused` 可省略＝不改该列）；404=不存在 |
 | DELETE | `/api/watchlist/<id>` | 删除；404=不存在 |
 
 `config.DB` 支持环境变量 `RADAR_DB` 覆盖，方便拿临时库做回归：
@@ -241,6 +241,7 @@ RADAR_DB=/tmp/test.db python3 radar.py collect
 | `id` | BIGINT UNSIGNED AUTO_INCREMENT | 主键，自增 |
 | `address` | VARCHAR(128) NOT NULL | 监控地址，原样保存；`0x` 开头必须是 `0x` + 40 位十六进制；**唯一索引** |
 | `remark` | VARCHAR(255) NOT NULL DEFAULT '' | 备注，可留空 |
+| `tag` | VARCHAR(64) NOT NULL DEFAULT '' | **标签**：人工分类的短名词（如 `交易所` / `项目金库` / `巨鲸`），可留空；查询时会被一并匹配 |
 | `status` | TINYINT NOT NULL DEFAULT 1 | 1=启用（参与监控），0=停用 |
 | `focused` | TINYINT NOT NULL DEFAULT 0 | **重点关注**：1=是（列表置顶、可单独筛选），0=否 |
 | `created_at` | DATETIME DEFAULT CURRENT_TIMESTAMP | 创建时间，插入时自动写入 |
@@ -250,8 +251,9 @@ RADAR_DB=/tmp/test.db python3 radar.py collect
 
 - **建表/补列幂等**：`watchlist._ensure_schema()` 每次读写前先 `CREATE TABLE IF NOT EXISTS`，
   再查 `information_schema.COLUMNS` 拿到现有列，对照 `_ADD_COLUMNS` 把缺的列补上
-  （`status`、`focused` 都是这样从旧表迁过来的）。新机器、加过字段的老库都能直接用，不需要手工跑 SQL。
-  老数据补列后取默认值（`focused` 全部为 0）。
+  （`status`、`focused`、`tag` 都是这样从旧表迁过来的）。新机器、加过字段的老库都能直接用，不需要手工跑 SQL。
+  老数据补列后取默认值（`focused` 全 0，`tag` 全空）。`tag` 的 `AFTER remark` 保证补列后列序与新建表一致：
+  `id / address / remark / tag / status / focused / created_at / updated_at`。
 - **地址唯一性大小写不敏感**：表用 `utf8mb4_0900_ai_ci`，`0xAbC…` 与 `0xabc…` 视为同一地址，
   重复插入返回 409 +「该地址已在监控列表里」。
 - **凭证三级回退**：`WATCH_MYSQL_*` → 项目通用 `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_DEV_USER` /
@@ -262,30 +264,33 @@ RADAR_DB=/tmp/test.db python3 radar.py collect
 - **写操作与采集同一道闸**：增/改/删只允许本机发起（`REMOTE_WRITE` 可放开），局域网访客只读。
   前端按 `/api/watchlist.can_write` 禁用按钮。
 - **全部参数化 SQL**（`%s` 占位），不做字符串拼接；用户输入经 `esc()` 转义后才拼进 HTML。
-- **`status` / `focused` 省略≠清零**：`PUT` 不带这两个字段时不动对应列，避免「只改备注」把停用的
-  地址顺手启用、或把重点标记抹掉（`SET` 子句按传入字段动态拼，不是固定 UPDATE 全列）。
-- **查询走 SQL 而非前端过滤**：`q` 拼成 `(address LIKE %s ESCAPE '!' OR remark LIKE %s ESCAPE '!')`，
+- **`tag` / `status` / `focused` 省略≠清零**：`PUT` 不带这些字段时不动对应列，避免「只改备注」把停用的
+  地址顺手启用、把重点标记抹掉、或把标签清空（`SET` 子句按传入字段动态拼，不是固定 UPDATE 全列）。
+  实际传 `"tag": ""` 才是「清空标签」。
+- **查询走 SQL 而非前端过滤**：`q` 拼成 `(address LIKE %s ESCAPE '!' OR remark LIKE %s ESCAPE '!' OR tag LIKE %s ESCAPE '!')`，
   用户输入的 `%` `_` 会被当字面量转义（用 `!` 作转义符，比反斜杠少一层转义），
   所以搜 `0x_` 不会变成「任意一个字符」而把全表捞出来。表是 `_ai_ci` 排序规则，
-  大小写、重音都不敏感，`0xAbC…` 能被 `0xabc…` 搜到。
+  大小写、重音都不敏感，`0xAbC…` 能被 `0xabc…` 搜到；搜 `交易所` 能一次捞出同标签的地址。
 - **重点置顶**：`ORDER BY focused DESC, updated_at DESC, id DESC`，带 ★ 的永远排在最前。
 
 ### 前端交互（二次确认）
 
 点「添加 / 保存修改 / 删除」都**不直接发请求**，先弹确认框：删除用红色按钮、弹窗默认焦点在「取消」、
-不绑定回车键（防连打误删）、点遮罩或 Esc 取消。弹窗里按「旧 → 新」对比展示地址/备注/状态改动，
+不绑定回车键（防连打误删）、点遮罩或 Esc 取消。弹窗里按「旧 → 新」对比展示地址/备注/标签/状态改动，
 确认后才写库，成功后 toast + 重新拉列表。
 
 ### 查询
 
 列表上方一个查询框，三种触发方式：输入即搜（防抖 260ms）、回车、点「**查询**」按钮；
 「清空」按钮和 `Esc` 一键回到全量。旁边的「**只看重点关注**」复选框走 `?focus=1`，
-可与关键词叠加（AND）。副标题显示「匹配 N 条 · 全表 M 条 · 查询「xxx」· 只看重点关注」，
-命中的片段在地址/备注里用 `<mark>` 标出来（先转义再标，不会因为搜 `<b>` 就把 HTML 打进去）。
+可与关键词叠加（AND）。关键词同时匹配**地址 / 备注 / 标签**三列，任一命中即返回。
+副标题显示「匹配 N 条 · 全表 M 条 · 查询「xxx」· 只看重点关注」，
+命中的片段在地址/备注/标签里用 `<mark>` 标出来（先转义再标，不会因为搜 `<b>` 就把 HTML 打进去）。
 请求防抖期间若上一次还没回来，会置 `watchPending`，等这次响应回来再补一发，不会丢掉最后那次输入。
 
-列表列：`# / 地址 / 备注 / 状态 / 重点 / 创建时间 / 修改时间 / 操作`。地址**完整展示、不截断**
-（`word-break` 换行），窄屏下表格整体横向滚动，不会压成一行一个字。重点列显示 `★ 重点` 或 `—`。
+列表列：`# / 地址 / 备注 / 标签 / 状态 / 重点 / 创建时间 / 修改时间 / 操作`。地址**完整展示、不截断**
+（`word-break` 换行），窄屏下表格整体横向滚动，不会压成一行一个字。重点列显示 `★ 重点` 或 `—`；
+标签做成小胶囊，单行显示、超长省略号（`title` 里有完整值），空标签显示 `—`。
 
 ---
 
@@ -370,6 +375,16 @@ CoinGlass 网页比 Coinucation 早一个交易日。`server.main()`（`radar.py
   三个**纯展示字段**（读 `raw.eth_ticker`，不参与打分），前端 hero 区 BTC 价格下方加一行 ETH 价格+24h 涨跌。
   `eth_price` 缺失（关 ETH / 接口挂 / 老快照）时整行隐藏。改了 `indicators.py` 需重启 + 重采一轮字段才入库；
   只改 `web/index.html` 刷新即可。
+- 2026-12-13 【币圈监控】加标签字段：
+  ① 表新增 `tag` VARCHAR(64) NOT NULL DEFAULT ''（人工分类短名词，如 `交易所`/`项目金库`/`巨鲸`），
+  `_ADD_COLUMNS` 幂等补列且 `AFTER remark`，老库补完列序与新建表一致，老数据全空；
+  ② `GET /api/watchlist` 的 `?q=` 扩展为 **地址 / 备注 / 标签三列任一命中**
+  （`(address LIKE … OR remark LIKE … OR tag LIKE …)`，同样 `ESCAPE '!'`、大小写不敏感），
+  所以同一个关键词能捞出同标签的全部地址；
+  ③ `POST` / `PUT` 收 `tag`，`PUT` 里 `tag` 缺省＝不改（传 `""` 才是清空），与 `status`/`focused` 同语义；
+  ④ 前端表单加「标签」输入框（`maxlength=64`），表格加「标签」列（胶囊、单行、超长省略号 + `title`），
+  确认弹窗按「旧 → 新」对比标签，查询框 placeholder 改为「按地址 / 备注 / 标签查询」。
+  **改动含后端 → 需重启服务**；只改前端刷新即可。
 - 2026-12-13 【币圈监控】加查询与重点关注：
   ① 表新增 `focused` TINYINT DEFAULT 0（重点关注 1=是），`_ADD_COLUMNS` 幂等补列，老数据全 0；
   ② `GET /api/watchlist` 支持 `?q=`（地址/备注 LIKE，`ESCAPE '!'` 转义 `%` `_`，大小写不敏感）

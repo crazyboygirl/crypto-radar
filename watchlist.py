@@ -27,6 +27,7 @@ PASS_KEYS = ("WATCH_MYSQL_PASSWORD", "MYSQL_DEV_PASSWORD")
 
 ADDR_MAX = 128      # 与表结构 VARCHAR(128) 对齐
 REMARK_MAX = 255
+TAG_MAX = 64        # 标签：一个地址一个标签，短名词，便于分类
 QUERY_MAX = 128     # 查询词最长，防止有人拿超长串去扫库
 _EVM_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
@@ -103,6 +104,7 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键，自增',
   address     VARCHAR({ADDR_MAX})  NOT NULL            COMMENT '监控地址（原样保存；0x 开头须为 0x + 40 位十六进制；唯一）',
   remark      VARCHAR({REMARK_MAX}) NOT NULL DEFAULT '' COMMENT '备注（人工填写，可留空）',
+  tag         VARCHAR({TAG_MAX})    NOT NULL DEFAULT '' COMMENT '标签（人工分类，如 交易所/项目金库/巨鲸；可留空，可被查询命中）',
   status      TINYINT         NOT NULL DEFAULT 1      COMMENT '状态：1=启用（参与监控），0=停用',
   focused     TINYINT         NOT NULL DEFAULT 0      COMMENT '重点关注：1=是，0=否',
   created_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间（插入时自动写入）',
@@ -112,13 +114,17 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='币圈监控地址表'
 """
 
-# 老库补列：status 是 2026-12-13 建表后追加的，focused 是同日再追加的。
+# 老库补列：status / focused / tag 都是建表之后陆续追加的。
 # 新机器走上面的完整 DDL；老库靠这里逐列补齐，不手工跑 SQL。
+# 注意 AFTER 的位置：tag 插在 remark 之后，所以最终列序与 _DDL 完全一致
+# （id, address, remark, tag, status, focused, created_at, updated_at）。
 _ADD_COLUMNS = {
     "status": ("ALTER TABLE {t} ADD COLUMN status TINYINT NOT NULL DEFAULT 1 "
                "COMMENT '状态：1=启用（参与监控），0=停用' AFTER remark"),
     "focused": ("ALTER TABLE {t} ADD COLUMN focused TINYINT NOT NULL DEFAULT 0 "
                 "COMMENT '重点关注：1=是，0=否' AFTER status"),
+    "tag": ("ALTER TABLE {t} ADD COLUMN tag VARCHAR(64) NOT NULL DEFAULT '' "
+            "COMMENT '标签（人工分类，如 交易所/项目金库/巨鲸；可留空，可被查询命中）' AFTER remark"),
 }
 
 
@@ -162,10 +168,14 @@ def normalize_focus(value, default=None):
     raise WatchError("重点关注字段只接受 1（是）或 0（否）")
 
 
-def normalize(address, remark="", status=None):
-    """清洗 + 校验，返回 (address, remark, status)。不合法抛 WatchError。"""
+def normalize(address, remark="", tag="", status=None):
+    """清洗 + 校验，返回 (address, remark, tag, status)。不合法抛 WatchError。
+
+    tag 传 None 表示「调用方没给这个字段，不要改动」；传空串表示「清空标签」。
+    """
     addr = (address or "").strip()
     rmk = (remark or "").strip()
+    tg = None if tag is None else (tag or "").strip()
     if not addr:
         raise WatchError("地址不能为空")
     if any(ch.isspace() for ch in addr):
@@ -177,7 +187,9 @@ def normalize(address, remark="", status=None):
         raise WatchError("0x 地址必须是 0x + 40 位十六进制")
     if len(rmk) > REMARK_MAX:
         raise WatchError(f"备注最长 {REMARK_MAX} 个字符")
-    return addr, rmk, normalize_status(status)   # status=None 表示调用方没给
+    if tg is not None and len(tg) > TAG_MAX:
+        raise WatchError(f"标签最长 {TAG_MAX} 个字符")
+    return addr, rmk, tg, normalize_status(status)   # status=None 表示调用方没给
 
 
 def _iso(dt):
@@ -189,6 +201,7 @@ def _row(r):
         "id": int(r["id"]),
         "address": r["address"],
         "remark": r["remark"] or "",
+        "tag": r.get("tag") or "",
         "status": int(r.get("status") or 0),
         "focused": int(r.get("focused") or 0),
         "createdAt": _iso(r.get("created_at")),
@@ -213,11 +226,12 @@ def _like(q):
 
 
 def _filter(q, focus_only=False):
-    """拼 WHERE：q 模糊匹配地址/备注，focus_only 只看重点关注。返回 (sql 片段, 参数)。"""
+    """拼 WHERE：q 模糊匹配地址/备注/标签，focus_only 只看重点关注。返回 (sql 片段, 参数)。"""
     conds, args = [], []
     if q:
-        conds.append("(address LIKE %s ESCAPE '!' OR remark LIKE %s ESCAPE '!')")
-        args += [_like(q), _like(q)]
+        conds.append("(address LIKE %s ESCAPE '!' OR remark LIKE %s ESCAPE '!' "
+                     "OR tag LIKE %s ESCAPE '!')")
+        args += [_like(q)] * 3
     if focus_only:
         conds.append("focused=1")
     return ((" WHERE " + " AND ".join(conds)) if conds else ""), tuple(args)
@@ -225,7 +239,7 @@ def _filter(q, focus_only=False):
 
 # ---------------------------------------------------------------- CRUD
 def list_rows(limit=500, q="", focus_only=False):
-    """按修改时间倒序取列表；q 非空时地址/备注任一命中即返回。
+    """按修改时间倒序取列表；q 非空时地址/备注/标签任一命中即返回。
 
     表是 utf8mb4_0900_ai_ci（大小写、重音不敏感），所以 LIKE 天然大小写无关，
     `0xAbC…` 能被 `0xabc…` 搜到。
@@ -237,7 +251,7 @@ def list_rows(limit=500, q="", focus_only=False):
         with conn.cursor() as cur:
             # 先保证表/列存在：新机器、加过字段的老库、空库都能直接用
             _ensure_schema(cur)
-            cur.execute("SELECT id, address, remark, status, focused, created_at, updated_at "
+            cur.execute("SELECT id, address, remark, tag, status, focused, created_at, updated_at "
                         f"FROM {TABLE}{where} "
                         "ORDER BY focused DESC, updated_at DESC, id DESC LIMIT %s",
                         args + (int(limit),))
@@ -265,16 +279,16 @@ def count_rows(q="", focus_only=False):
         conn.close()
 
 
-def create(address, remark="", status=1, focused=None):
-    addr, rmk, st = normalize(address, remark, status)
+def create(address, remark="", tag="", status=1, focused=None):
+    addr, rmk, tg, st = normalize(address, remark, tag, status)
     fc = normalize_focus(focused)
     conn = _connect()
     try:
         with conn.cursor() as cur:
             _ensure_schema(cur)
-            cur.execute(f"INSERT INTO {TABLE} (address, remark, status, focused) "
-                        "VALUES (%s, %s, %s, %s)",
-                        (addr, rmk, 1 if st is None else st, 0 if fc is None else fc))
+            cur.execute(f"INSERT INTO {TABLE} (address, remark, tag, status, focused) "
+                        "VALUES (%s, %s, %s, %s, %s)",
+                        (addr, rmk, tg or "", 1 if st is None else st, 0 if fc is None else fc))
             return int(cur.lastrowid)
     except Exception as e:  # noqa: BLE001
         raise _wrap(e) from None
@@ -282,8 +296,8 @@ def create(address, remark="", status=1, focused=None):
         conn.close()
 
 
-def update(row_id, address, remark="", status=None, focused=None):
-    addr, rmk, st = normalize(address, remark, status)
+def update(row_id, address, remark="", tag=None, status=None, focused=None):
+    addr, rmk, tg, st = normalize(address, remark, tag, status)
     fc = normalize_focus(focused)
     conn = _connect()
     try:
@@ -291,9 +305,11 @@ def update(row_id, address, remark="", status=None, focused=None):
             _ensure_schema(cur)
             # 不手写 updated_at：表的 ON UPDATE CURRENT_TIMESTAMP 只在「值真的变了」时刷新，
             # 正好是我们要的语义（值没变就保留原修改时间）。
-            # status / focused 为 None 时不动该列，避免「只改备注」把停用的地址顺手启用、
-            # 或把重点标记抹掉。
+            # tag / status / focused 为 None 时不动该列，避免「只改备注」把停用的地址顺手启用、
+            # 把重点标记抹掉，或者把标签清空。
             sets, args = ["address=%s", "remark=%s"], [addr, rmk]
+            if tg is not None:
+                sets.append("tag=%s"); args.append(tg)
             if st is not None:
                 sets.append("status=%s"); args.append(st)
             if fc is not None:
