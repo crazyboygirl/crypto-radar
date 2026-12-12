@@ -217,9 +217,9 @@ Sorsa 成功时**只用 X、不混源**（阈值是按单一语料标的，混�
 | GET | `/api/history?days=90` | 历史点，每天取最后一次 |
 | GET | `/api/health` | 存活检查，含 `local` / `can_write`（前端据此决定采集按钮是否可用） |
 | POST | `/api/collect` | 触发一次采集（异步；429=上一轮未完成，403=非本机发起） |
-| GET | `/api/watchlist` | 监控地址列表（`rows` / `count` / `db` / `can_write`） |
-| POST | `/api/watchlist` | 新增，JSON `{address, remark, status}`；409=地址重复，400=校验失败 |
-| PUT | `/api/watchlist/<id>` | 修改（同上字段，`status` 可省略＝不改状态）；404=不存在 |
+| GET | `/api/watchlist` | 监控地址列表。可选 `?q=关键词`（地址/备注模糊匹配，大小写不敏感）、`?focus=1`（只看重点关注）；返回 `rows` / `count` / `total`（全表）/ `matched` / `query` / `focusOnly` / `db` / `can_write` |
+| POST | `/api/watchlist` | 新增，JSON `{address, remark, status, focused}`；409=地址重复，400=校验失败 |
+| PUT | `/api/watchlist/<id>` | 修改（同上字段，`status` / `focused` 可省略＝不改该列）；404=不存在 |
 | DELETE | `/api/watchlist/<id>` | 删除；404=不存在 |
 
 `config.DB` 支持环境变量 `RADAR_DB` 覆盖，方便拿临时库做回归：
@@ -242,14 +242,16 @@ RADAR_DB=/tmp/test.db python3 radar.py collect
 | `address` | VARCHAR(128) NOT NULL | 监控地址，原样保存；`0x` 开头必须是 `0x` + 40 位十六进制；**唯一索引** |
 | `remark` | VARCHAR(255) NOT NULL DEFAULT '' | 备注，可留空 |
 | `status` | TINYINT NOT NULL DEFAULT 1 | 1=启用（参与监控），0=停用 |
+| `focused` | TINYINT NOT NULL DEFAULT 0 | **重点关注**：1=是（列表置顶、可单独筛选），0=否 |
 | `created_at` | DATETIME DEFAULT CURRENT_TIMESTAMP | 创建时间，插入时自动写入 |
 | `updated_at` | DATETIME … ON UPDATE CURRENT_TIMESTAMP | 修改时间，**行内字段真的变了**才刷新 |
 
 ### 实现要点
 
 - **建表/补列幂等**：`watchlist._ensure_schema()` 每次读写前先 `CREATE TABLE IF NOT EXISTS`，
-  再查 `information_schema.COLUMNS` 决定是否补 `status` 列。新机器、加过字段的老库都能直接用，
-  不需要手工跑 SQL。本次 `status` 就是这样从旧表迁过来的。
+  再查 `information_schema.COLUMNS` 拿到现有列，对照 `_ADD_COLUMNS` 把缺的列补上
+  （`status`、`focused` 都是这样从旧表迁过来的）。新机器、加过字段的老库都能直接用，不需要手工跑 SQL。
+  老数据补列后取默认值（`focused` 全部为 0）。
 - **地址唯一性大小写不敏感**：表用 `utf8mb4_0900_ai_ci`，`0xAbC…` 与 `0xabc…` 视为同一地址，
   重复插入返回 409 +「该地址已在监控列表里」。
 - **凭证三级回退**：`WATCH_MYSQL_*` → 项目通用 `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_DEV_USER` /
@@ -260,7 +262,13 @@ RADAR_DB=/tmp/test.db python3 radar.py collect
 - **写操作与采集同一道闸**：增/改/删只允许本机发起（`REMOTE_WRITE` 可放开），局域网访客只读。
   前端按 `/api/watchlist.can_write` 禁用按钮。
 - **全部参数化 SQL**（`%s` 占位），不做字符串拼接；用户输入经 `esc()` 转义后才拼进 HTML。
-- **`status` 省略≠清零**：`PUT` 不带 `status` 时不动该列，避免「只改备注」把停用的地址顺手启用。
+- **`status` / `focused` 省略≠清零**：`PUT` 不带这两个字段时不动对应列，避免「只改备注」把停用的
+  地址顺手启用、或把重点标记抹掉（`SET` 子句按传入字段动态拼，不是固定 UPDATE 全列）。
+- **查询走 SQL 而非前端过滤**：`q` 拼成 `(address LIKE %s ESCAPE '!' OR remark LIKE %s ESCAPE '!')`，
+  用户输入的 `%` `_` 会被当字面量转义（用 `!` 作转义符，比反斜杠少一层转义），
+  所以搜 `0x_` 不会变成「任意一个字符」而把全表捞出来。表是 `_ai_ci` 排序规则，
+  大小写、重音都不敏感，`0xAbC…` 能被 `0xabc…` 搜到。
+- **重点置顶**：`ORDER BY focused DESC, updated_at DESC, id DESC`，带 ★ 的永远排在最前。
 
 ### 前端交互（二次确认）
 
@@ -268,8 +276,16 @@ RADAR_DB=/tmp/test.db python3 radar.py collect
 不绑定回车键（防连打误删）、点遮罩或 Esc 取消。弹窗里按「旧 → 新」对比展示地址/备注/状态改动，
 确认后才写库，成功后 toast + 重新拉列表。
 
-列表列：`# / 地址 / 备注 / 状态 / 创建时间 / 修改时间 / 操作`。地址**完整展示、不截断**（`word-break`
-换行），窄屏下表格整体横向滚动，不会压成一行一个字。
+### 查询
+
+列表上方一个查询框，三种触发方式：输入即搜（防抖 260ms）、回车、点「**查询**」按钮；
+「清空」按钮和 `Esc` 一键回到全量。旁边的「**只看重点关注**」复选框走 `?focus=1`，
+可与关键词叠加（AND）。副标题显示「匹配 N 条 · 全表 M 条 · 查询「xxx」· 只看重点关注」，
+命中的片段在地址/备注里用 `<mark>` 标出来（先转义再标，不会因为搜 `<b>` 就把 HTML 打进去）。
+请求防抖期间若上一次还没回来，会置 `watchPending`，等这次响应回来再补一发，不会丢掉最后那次输入。
+
+列表列：`# / 地址 / 备注 / 状态 / 重点 / 创建时间 / 修改时间 / 操作`。地址**完整展示、不截断**
+（`word-break` 换行），窄屏下表格整体横向滚动，不会压成一行一个字。重点列显示 `★ 重点` 或 `—`。
 
 ---
 
@@ -354,6 +370,15 @@ CoinGlass 网页比 Coinucation 早一个交易日。`server.main()`（`radar.py
   三个**纯展示字段**（读 `raw.eth_ticker`，不参与打分），前端 hero 区 BTC 价格下方加一行 ETH 价格+24h 涨跌。
   `eth_price` 缺失（关 ETH / 接口挂 / 老快照）时整行隐藏。改了 `indicators.py` 需重启 + 重采一轮字段才入库；
   只改 `web/index.html` 刷新即可。
+- 2026-12-13 【币圈监控】加查询与重点关注：
+  ① 表新增 `focused` TINYINT DEFAULT 0（重点关注 1=是），`_ADD_COLUMNS` 幂等补列，老数据全 0；
+  ② `GET /api/watchlist` 支持 `?q=`（地址/备注 LIKE，`ESCAPE '!'` 转义 `%` `_`，大小写不敏感）
+  与 `?focus=1`，并返回 `total`/`matched` 便于显示「匹配 N / 全表 M」；
+  ③ 前端查询框三种触发（输入防抖 260ms / 回车 / 「查询」按钮），另有「清空」「只看重点关注」，
+  命中片段 `<mark>` 高亮；④ 重点地址 `ORDER BY focused DESC` 置顶，表格加「重点」列，表单加下拉框，
+  增改删仍然全部走二次确认（弹窗按「旧 → 新」对比重点状态）。
+  **注意**：查询和重点筛选都在 SQL 侧完成，不要退化成前端过滤——前端只拿到 LIMIT 500 的窗口，
+  在库里过滤才是准的。`status`/`focused` 在 `PUT` 里都是「不传＝不改」，别写成默认 0。
 - 2026-12-13 新增【币圈监控】：MySQL `crypto_radar.monitor_addresses` 监控地址表 + 页面增删改查。
   字段 `id / address / remark / status / created_at / updated_at`，**每个字段都写了数据库备注**；
   `address` 唯一索引（`utf8mb4_0900_ai_ci`，大小写不敏感），`status` TINYINT 1=启用 0=停用，

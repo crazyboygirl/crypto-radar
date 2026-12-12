@@ -27,6 +27,7 @@ PASS_KEYS = ("WATCH_MYSQL_PASSWORD", "MYSQL_DEV_PASSWORD")
 
 ADDR_MAX = 128      # 与表结构 VARCHAR(128) 对齐
 REMARK_MAX = 255
+QUERY_MAX = 128     # 查询词最长，防止有人拿超长串去扫库
 _EVM_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
 
@@ -103,6 +104,7 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   address     VARCHAR({ADDR_MAX})  NOT NULL            COMMENT '监控地址（原样保存；0x 开头须为 0x + 40 位十六进制；唯一）',
   remark      VARCHAR({REMARK_MAX}) NOT NULL DEFAULT '' COMMENT '备注（人工填写，可留空）',
   status      TINYINT         NOT NULL DEFAULT 1      COMMENT '状态：1=启用（参与监控），0=停用',
+  focused     TINYINT         NOT NULL DEFAULT 0      COMMENT '重点关注：1=是，0=否',
   created_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间（插入时自动写入）',
   updated_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '修改时间（行内字段变化时自动刷新）',
   PRIMARY KEY (id),
@@ -110,20 +112,25 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='币圈监控地址表'
 """
 
-# 老库补列：表是 2026-12-13 先建的，之后才加 status，不能让旧表卡住
-_ADD_STATUS = (f"ALTER TABLE {TABLE} ADD COLUMN status TINYINT NOT NULL DEFAULT 1 "
-               "COMMENT '状态：1=启用（参与监控），0=停用' AFTER remark")
+# 老库补列：status 是 2026-12-13 建表后追加的，focused 是同日再追加的。
+# 新机器走上面的完整 DDL；老库靠这里逐列补齐，不手工跑 SQL。
+_ADD_COLUMNS = {
+    "status": ("ALTER TABLE {t} ADD COLUMN status TINYINT NOT NULL DEFAULT 1 "
+               "COMMENT '状态：1=启用（参与监控），0=停用' AFTER remark"),
+    "focused": ("ALTER TABLE {t} ADD COLUMN focused TINYINT NOT NULL DEFAULT 0 "
+                "COMMENT '重点关注：1=是，0=否' AFTER status"),
+}
 
 
 def _ensure_schema(cur):
     """建表 + 幂等补列。新机器、老库都能直接用。"""
     cur.execute(_DDL)
-    cur.execute("SELECT COUNT(*) AS n FROM information_schema.COLUMNS "
-                "WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s AND COLUMN_NAME='status'",
-                (DB_NAME, TABLE))
-    row = cur.fetchone() or {}
-    if not row.get("n"):
-        cur.execute(_ADD_STATUS)
+    cur.execute("SELECT COLUMN_NAME AS c FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s", (DB_NAME, TABLE))
+    have = {r.get("c") for r in cur.fetchall()}
+    for col, ddl in _ADD_COLUMNS.items():
+        if col not in have:
+            cur.execute(ddl.format(t=TABLE))
 
 
 # ---------------------------------------------------------------- 校验
@@ -139,6 +146,20 @@ def normalize_status(value, default=None):
     if s in ("0", "false", "off", "no", "paused", "停用"):
         return 0
     raise WatchError("状态只接受 1（启用）或 0（停用）")
+
+
+def normalize_focus(value, default=None):
+    """重点关注：1=是 / 0=否。空值返回 default（None = 未指定、不改动），非法值直接拒。"""
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return 1 if value else 0
+    s = str(value).strip().lower()
+    if s in ("1", "true", "on", "yes", "star", "重点", "重点关注"):
+        return 1
+    if s in ("0", "false", "off", "no", "normal", "普通"):
+        return 0
+    raise WatchError("重点关注字段只接受 1（是）或 0（否）")
 
 
 def normalize(address, remark="", status=None):
@@ -169,21 +190,57 @@ def _row(r):
         "address": r["address"],
         "remark": r["remark"] or "",
         "status": int(r.get("status") or 0),
+        "focused": int(r.get("focused") or 0),
         "createdAt": _iso(r.get("created_at")),
         "updatedAt": _iso(r.get("updated_at")),
     }
 
 
+# ---------------------------------------------------------------- 查询条件
+def normalize_query(q):
+    """查询词：去空白、截断到 QUERY_MAX。空串表示「不筛选」。"""
+    return (q or "").strip()[:QUERY_MAX]
+
+
+def _like(q):
+    """把查询词包成 LIKE 模式。
+
+    LIKE 里 `%` `_` 是通配符，用户直接搜 `0x_` 会变成「任意一个字符」，
+    所以用 `!` 当转义符（配合 SQL 里的 `ESCAPE '!'`），比反斜杠少一层转义地狱。
+    """
+    t = q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    return f"%{t}%"
+
+
+def _filter(q, focus_only=False):
+    """拼 WHERE：q 模糊匹配地址/备注，focus_only 只看重点关注。返回 (sql 片段, 参数)。"""
+    conds, args = [], []
+    if q:
+        conds.append("(address LIKE %s ESCAPE '!' OR remark LIKE %s ESCAPE '!')")
+        args += [_like(q), _like(q)]
+    if focus_only:
+        conds.append("focused=1")
+    return ((" WHERE " + " AND ".join(conds)) if conds else ""), tuple(args)
+
+
 # ---------------------------------------------------------------- CRUD
-def list_rows(limit=500):
+def list_rows(limit=500, q="", focus_only=False):
+    """按修改时间倒序取列表；q 非空时地址/备注任一命中即返回。
+
+    表是 utf8mb4_0900_ai_ci（大小写、重音不敏感），所以 LIKE 天然大小写无关，
+    `0xAbC…` 能被 `0xabc…` 搜到。
+    """
+    q = normalize_query(q)
+    where, args = _filter(q, focus_only)
     conn = _connect()
     try:
         with conn.cursor() as cur:
             # 先保证表/列存在：新机器、加过字段的老库、空库都能直接用
             _ensure_schema(cur)
-            cur.execute(
-                f"SELECT id, address, remark, status, created_at, updated_at "
-                f"FROM {TABLE} ORDER BY updated_at DESC, id DESC LIMIT %s", (int(limit),))
+            cur.execute("SELECT id, address, remark, status, focused, created_at, updated_at "
+                        f"FROM {TABLE}{where} "
+                        "ORDER BY focused DESC, updated_at DESC, id DESC LIMIT %s",
+                        args + (int(limit),))
             return [_row(r) for r in cur.fetchall()]
     except Exception as e:  # noqa: BLE001
         raise _wrap(e) from None
@@ -191,14 +248,33 @@ def list_rows(limit=500):
         conn.close()
 
 
-def create(address, remark="", status=1):
-    addr, rmk, st = normalize(address, remark, status)
+def count_rows(q="", focus_only=False):
+    """筛选命中条数（都不传时＝全表条数）。用于「匹配 3 / 全表 20」。"""
+    q = normalize_query(q)
+    where, args = _filter(q, focus_only)
     conn = _connect()
     try:
         with conn.cursor() as cur:
             _ensure_schema(cur)
-            cur.execute(f"INSERT INTO {TABLE} (address, remark, status) VALUES (%s, %s, %s)",
-                        (addr, rmk, 1 if st is None else st))
+            cur.execute(f"SELECT COUNT(*) AS n FROM {TABLE}{where}", args)
+            row = cur.fetchone() or {}
+            return int(row.get("n") or 0)
+    except Exception as e:  # noqa: BLE001
+        raise _wrap(e) from None
+    finally:
+        conn.close()
+
+
+def create(address, remark="", status=1, focused=None):
+    addr, rmk, st = normalize(address, remark, status)
+    fc = normalize_focus(focused)
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+            _ensure_schema(cur)
+            cur.execute(f"INSERT INTO {TABLE} (address, remark, status, focused) "
+                        "VALUES (%s, %s, %s, %s)",
+                        (addr, rmk, 1 if st is None else st, 0 if fc is None else fc))
             return int(cur.lastrowid)
     except Exception as e:  # noqa: BLE001
         raise _wrap(e) from None
@@ -206,21 +282,24 @@ def create(address, remark="", status=1):
         conn.close()
 
 
-def update(row_id, address, remark="", status=None):
+def update(row_id, address, remark="", status=None, focused=None):
     addr, rmk, st = normalize(address, remark, status)
+    fc = normalize_focus(focused)
     conn = _connect()
     try:
         with conn.cursor() as cur:
             _ensure_schema(cur)
             # 不手写 updated_at：表的 ON UPDATE CURRENT_TIMESTAMP 只在「值真的变了」时刷新，
             # 正好是我们要的语义（值没变就保留原修改时间）。
-            # status 为 None 时不动该列，避免「只改备注」把停用的地址顺手启用。
-            if st is None:
-                cur.execute(f"UPDATE {TABLE} SET address=%s, remark=%s WHERE id=%s",
-                            (addr, rmk, int(row_id)))
-            else:
-                cur.execute(f"UPDATE {TABLE} SET address=%s, remark=%s, status=%s WHERE id=%s",
-                            (addr, rmk, st, int(row_id)))
+            # status / focused 为 None 时不动该列，避免「只改备注」把停用的地址顺手启用、
+            # 或把重点标记抹掉。
+            sets, args = ["address=%s", "remark=%s"], [addr, rmk]
+            if st is not None:
+                sets.append("status=%s"); args.append(st)
+            if fc is not None:
+                sets.append("focused=%s"); args.append(fc)
+            args.append(int(row_id))
+            cur.execute(f"UPDATE {TABLE} SET {', '.join(sets)} WHERE id=%s", tuple(args))
             return cur.rowcount
     except Exception as e:  # noqa: BLE001
         raise _wrap(e) from None

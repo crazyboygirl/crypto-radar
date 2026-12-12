@@ -485,8 +485,14 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/watchlist":
             try:
                 import watchlist
-                rows = watchlist.list_rows()
+                kw = watchlist.normalize_query((q.get("q") or [""])[0])
+                focus_only = (q.get("focus") or [""])[0].strip().lower() in ("1", "true", "on")
+                rows = watchlist.list_rows(q=kw, focus_only=focus_only)
                 self._json({"ok": True, "rows": rows, "count": len(rows),
+                            "query": kw, "focusOnly": focus_only,
+                            # 全表条数：让前端能区分「库里就这么多」和「被筛选掉了」
+                            "total": watchlist.count_rows(),
+                            "matched": watchlist.count_rows(kw, focus_only) if (kw or focus_only) else len(rows),
                             "db": watchlist.db_label(),
                             "can_write": _is_local(self.client_address[0]) or bool(config.REMOTE_WRITE)})
             except Exception as e:  # noqa: BLE001
@@ -550,7 +556,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 import watchlist
                 new_id = watchlist.create(body.get("address"), body.get("remark") or "",
-                                          body.get("status"))
+                                          body.get("status"), body.get("focused"))
                 self._json({"ok": True, "id": new_id, "msg": "已添加"}, 201)
             except Exception as e:  # noqa: BLE001
                 status, payload = watch_api_error(e)
@@ -579,7 +585,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             import watchlist
             n = watchlist.update(rid, body.get("address"), body.get("remark") or "",
-                                 body.get("status"))
+                                 body.get("status"), body.get("focused"))
             if not n:
                 self._json({"ok": False, "msg": "记录不存在，可能已被删除", "code": "notfound"}, 404)
                 return

@@ -176,7 +176,7 @@ canvas{width:100%;display:block}
 .mon-line{font-size:11.5px;color:var(--dim);margin-bottom:14px}
 
 /* 币圈监控：地址表 */
-.wform{display:grid;grid-template-columns:1.1fr 1.3fr 96px auto;gap:10px;align-items:center}
+.wform{display:grid;grid-template-columns:1.1fr 1.3fr 96px 108px auto;gap:10px;align-items:center}
 .winput{
   width:100%;min-width:0;padding:9px 11px;border:1px solid var(--line);border-radius:8px;
   background:var(--card2);color:var(--text);font:12.5px/1.5 inherit;transition:.15s;
@@ -197,7 +197,7 @@ button.sm{padding:4px 10px;font-size:11.5px;border-radius:6px}
 .wform-edit.on{display:flex}
 .wform-edit b{color:var(--text)}
 .wtable-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
-.wtable{width:100%;min-width:820px;border-collapse:collapse;font-size:12px}
+.wtable{width:100%;min-width:900px;border-collapse:collapse;font-size:12px}
 .wtable th{
   text-align:left;font-weight:500;color:var(--dim);font-size:11px;letter-spacing:.4px;
   padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap;
@@ -213,10 +213,20 @@ button.sm{padding:4px 10px;font-size:11.5px;border-radius:6px}
 .wtable .time{color:var(--dim);font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .wtable .ops{text-align:right;white-space:nowrap}
 .wtable .ops button+button{margin-left:6px}
+/* 查询行 */
+.wsearch{display:flex;align-items:center;gap:8px;margin:12px 0 4px;flex-wrap:wrap}
+.wsearch .winput{flex:1 1 260px;max-width:460px}
+.wsearch .winput::-webkit-search-cancel-button{display:none}
+.wsearch .skey{font-size:11px;color:var(--dim);white-space:nowrap}
+.wtable mark{background:rgba(176,120,0,.16);color:inherit;padding:0 1px;border-radius:2px}
 .st{display:inline-block;font-size:11px;line-height:1.5;padding:1px 8px;border-radius:5px;
   white-space:nowrap;border:1px solid transparent}
 .st.on{color:var(--good);background:rgba(10,157,99,.09);border-color:rgba(10,157,99,.25)}
 .st.off{color:var(--na);background:rgba(139,148,163,.12);border-color:rgba(139,148,163,.3)}
+.st.star{color:var(--gold);background:rgba(176,120,0,.10);border-color:rgba(176,120,0,.3);font-weight:500}
+.wcheck{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);
+  cursor:pointer;user-select:none;white-space:nowrap}
+.wcheck input{accent-color:var(--gold);margin:0}
 .wcount{display:inline-block;font-size:11px;color:var(--muted);background:var(--card2);
   border:1px solid var(--line);border-radius:20px;padding:1px 8px;margin-left:7px;
   vertical-align:1px;font-variant-numeric:tabular-nums}
@@ -447,7 +457,7 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
 
     <div class="panel">
       <h3>新增监控地址</h3>
-      <div class="sub">0x 地址须为 0x + 40 位十六进制；同一地址不可重复；状态随时可改</div>
+      <div class="sub">0x 地址须为 0x + 40 位十六进制；同一地址不可重复；状态与重点关注随时可改</div>
       <div class="wform">
         <input id="wAddress" class="winput mono" placeholder="监控地址"
                maxlength="128" autocomplete="off" spellcheck="false">
@@ -456,6 +466,10 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
         <select id="wStatus" class="winput" title="1=启用（参与监控），0=停用">
           <option value="1">启用</option>
           <option value="0">停用</option>
+        </select>
+        <select id="wFocused" class="winput" title="重点关注：置顶关注、可单独筛选">
+          <option value="0">普通</option>
+          <option value="1">★ 重点关注</option>
         </select>
         <button id="btnWatchAdd" class="primary">添加</button>
       </div>
@@ -470,11 +484,22 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
     <div class="panel">
       <h3>监控列表<span class="wcount" id="wCount">0</span></h3>
       <div class="sub" id="wSub">共 0 条</div>
+      <div class="wsearch">
+        <input id="wSearch" class="winput" type="search" placeholder="按地址名或备注查询"
+               maxlength="128" autocomplete="off" spellcheck="false"
+               title="输入即搜（防抖 260ms）；回车或点「查询」立即查；Esc 清空">
+        <button id="btnWatchSearch" class="primary">查询</button>
+        <button id="btnWatchClear" class="sm" title="清空查询" style="display:none">清空</button>
+        <label class="wcheck" title="只看带 ★ 标记的地址">
+          <input type="checkbox" id="wFocusOnly"><span>只看重点关注</span>
+        </label>
+        <span class="skey">回车立即查 · Esc 清空</span>
+      </div>
       <div class="wtable-wrap">
         <table class="wtable">
           <thead>
             <tr>
-              <th>#</th><th>地址</th><th>备注</th><th>状态</th>
+              <th>#</th><th>地址</th><th>备注</th><th>状态</th><th>重点</th>
               <th>创建时间</th><th>修改时间</th><th style="text-align:right">操作</th>
             </tr>
           </thead>
@@ -485,8 +510,8 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
     </div>
 
     <footer>
-      数据存放在本机 MySQL 的 <b>crypto_radar.monitor_addresses</b> 表：id / 地址 / 备注 / 状态 / 创建时间 / 修改时间。<br>
-      增、改、删都只允许在运行服务的本机发起；每次操作先弹确认框，确认后才写库。
+      数据存放在本机 MySQL 的 <b>crypto_radar.monitor_addresses</b> 表：id / 地址 / 备注 / 状态 / 重点关注 / 创建时间 / 修改时间。<br>
+      带 ★ 重点关注的地址置顶显示；可按地址/备注查询，也可只看重点关注。增、改、删都只允许在运行服务的本机发起，每次操作先弹确认框。
     </footer>
   </div><!-- /view-monitor -->
 
@@ -1015,6 +1040,11 @@ let watchRows = [];
 let watchLoading = false;
 let watchEditing = null;        // 正在编辑的行 id，null = 新增模式
 let WATCH_WRITE = true;
+let watchQuery = '';            // 当前生效的查询词（空 = 不过滤）
+let watchFocusOnly = false;     // 只看重点关注
+let watchTotal = 0;             // 全表条数
+let watchPending = false;       // 请求进行中又改了查询词，等这次回来再补一发
+let watchTimer = null;
 
 // 用户输入全部经过转义再拼进 HTML，备注里写 <script> 也不会被执行
 function esc(s){
@@ -1028,6 +1058,19 @@ function wHint(msg, bad){
 }
 const stText = v => (v ? '启用' : '停用');
 const stBadge = v => `<span class="st ${v ? 'on' : 'off'}">${stText(v)}</span>`;
+const fcText = v => (v ? '★ 是' : '否');
+const fcBadge = v => (v ? '<span class="st star">★ 重点</span>'
+                         : '<span style="color:var(--dim)">—</span>');
+
+// 把命中的片段包成 <mark>：先转义再标，避免把用户输入当 HTML
+function hl(text, q){
+  const s = esc(text);
+  if (!q) return s;
+  const needle = esc(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!needle) return s;
+  try{ return s.replace(new RegExp(needle, 'gi'), m => `<mark>${m}</mark>`); }
+  catch(e){ return s; }
+}
 
 // 二次确认：增/改/删 全部走这里，返回 Promise<boolean>
 function confirmBox({title, body, okText = '确认', danger = false}){
@@ -1055,14 +1098,19 @@ function confirmBox({title, body, okText = '确认', danger = false}){
 }
 
 async function loadWatch(){
-  if (watchLoading) return;
+  if (watchLoading){ watchPending = true; return; }   // 上一发没回来，等它回来再补
   watchLoading = true;
   try{
-    const r = await fetch('/api/watchlist', {cache: 'no-store'});
+    const qs = [];
+    if (watchQuery) qs.push('q=' + encodeURIComponent(watchQuery));
+    if (watchFocusOnly) qs.push('focus=1');
+    const url = '/api/watchlist' + (qs.length ? '?' + qs.join('&') : '');
+    const r = await fetch(url, {cache: 'no-store'});
     const d = await r.json();
     if (!d.ok) throw new Error(d.msg || ('HTTP ' + r.status));
     WATCH_WRITE = !!d.can_write;
     watchRows = Array.isArray(d.rows) ? d.rows : [];
+    watchTotal = Number.isFinite(d.total) ? d.total : watchRows.length;
     if (d.db) $('#watchDb').textContent = 'MySQL ' + d.db.host + ' · ' + d.db.database + '.' + d.db.table;
     $('#watchUpdated').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit'});
     $('#wEmpty').textContent = '还没有监控地址，在上面填一条试试';
@@ -1076,20 +1124,50 @@ async function loadWatch(){
     wHint('读取失败：' + e.message, true);
   }finally{
     watchLoading = false;
+    if (watchPending){ watchPending = false; loadWatch(); }
   }
+}
+
+function syncSearchUI(){
+  const el = $('#wSearch'), btn = $('#btnWatchClear');
+  if (btn) btn.style.display = el.value.trim() ? '' : 'none';
+}
+// 防抖：连续输入只在停顿后打一次库
+function scheduleSearch(){
+  clearTimeout(watchTimer);
+  watchTimer = setTimeout(applySearch, 260);
+}
+function applySearch(){
+  clearTimeout(watchTimer);
+  const v = $('#wSearch').value.trim();
+  syncSearchUI();
+  if (v === watchQuery) return;      // 没变就不发请求
+  watchQuery = v;
+  loadWatch();
 }
 
 function renderWatch(){
   const body = $('#wBody');
+  const q = watchQuery, fo = watchFocusOnly;
+  const bits = [];
+  if (q) bits.push(`查询「${q}」`);
+  if (fo) bits.push('只看重点关注');
   $('#wCount').textContent = watchRows.length;
-  $('#wSub').textContent = '共 ' + watchRows.length + ' 条 · 改地址/备注/状态都会刷新「修改时间」';
+  $('#wSub').textContent = bits.length
+    ? `匹配 ${watchRows.length} 条 · 全表 ${watchTotal} 条 · ${bits.join(' · ')}`
+    : '共 ' + watchRows.length + ' 条 · 关注重点的置顶 · 改任何字段都会刷新「修改时间」';
   $('#wEmpty').style.display = watchRows.length ? 'none' : 'block';
+  if (!watchRows.length && (q || fo))
+    $('#wEmpty').textContent = q && fo
+      ? `没有同时满足「${q}」和「只看重点关注」的地址`
+      : (q ? `没有匹配「${q}」的地址，换个关键词试试` : '还没有标记为重点关注的地址');
   body.innerHTML = watchRows.map((r, i) => `
     <tr class="${watchEditing === r.id ? 'editing' : ''}">
       <td class="idx">${i + 1}</td>
-      <td class="addr">${esc(r.address)}</td>
-      <td class="rmk">${r.remark ? esc(r.remark) : '<span style="color:var(--dim)">—</span>'}</td>
+      <td class="addr">${hl(r.address, q)}</td>
+      <td class="rmk">${r.remark ? hl(r.remark, q) : '<span style="color:var(--dim)">—</span>'}</td>
       <td>${stBadge(r.status)}</td>
+      <td>${fcBadge(r.focused)}</td>
       <td class="time">${esc(r.createdAt)}</td>
       <td class="time">${esc(r.updatedAt)}</td>
       <td class="ops">
@@ -1112,6 +1190,7 @@ function readForm(){
     address: $('#wAddress').value.trim(),
     remark: $('#wRemark').value.trim(),
     status: $('#wStatus').value === '0' ? 0 : 1,
+    focused: $('#wFocused').value === '1' ? 1 : 0,
   };
 }
 function clientCheck(f){
@@ -1127,7 +1206,8 @@ function formHtml(f, before){
   const rmk = x => (x ? esc(x) : '（空）');
   return `<div class="k">地址</div><div class="addr">${esc(f.address)}</div>
     <div class="k">备注</div><div class="v">${before ? rmk(before.remark) + ' → ' + rmk(f.remark) : rmk(f.remark)}</div>
-    <div class="k">状态</div><div class="v">${before ? stText(before.status) + ' → ' + stText(f.status) : stText(f.status)}</div>`;
+    <div class="k">状态</div><div class="v">${before ? stText(before.status) + ' → ' + stText(f.status) : stText(f.status)}</div>
+    <div class="k">重点关注</div><div class="v">${before ? fcText(before.focused) + ' → ' + fcText(f.focused) : fcText(f.focused)}</div>`;
 }
 
 async function addRow(){
@@ -1147,6 +1227,9 @@ async function addRow(){
     if (!r.ok || !d.ok) throw new Error(d.msg || ('HTTP ' + r.status));
     toast('已添加');
     $('#wAddress').value = ''; $('#wRemark').value = ''; $('#wStatus').value = '1';
+    $('#wFocused').value = '0';
+    // 新地址未必匹配当前查询词，顺手清掉查询，保证「刚加的这条」一定看得见
+    if (watchQuery){ $('#wSearch').value = ''; watchQuery = ''; syncSearchUI(); }
     await loadWatch();
     wHint('已添加', false);
     $('#wAddress').focus();
@@ -1165,6 +1248,7 @@ function startEdit(id){
   $('#wAddress').value = r.address;
   $('#wRemark').value = r.remark || '';
   $('#wStatus').value = String(r.status);
+  $('#wFocused').value = String(r.focused);
   $('#wEditId').textContent = id;
   $('#wEditBar').classList.add('on');
   wHint('');
@@ -1177,6 +1261,7 @@ function cancelEdit(quiet){
   watchEditing = null;
   $('#wEditBar').classList.remove('on');
   $('#wAddress').value = ''; $('#wRemark').value = ''; $('#wStatus').value = '1';
+  $('#wFocused').value = '0';
   renderWatch();
   if (!quiet) wHint('');
 }
@@ -1187,7 +1272,8 @@ async function saveEdit(){
   const f = readForm();
   const err = clientCheck(f);
   if (err){ wHint(err, true); return; }
-  if (f.address === before.address && f.remark === (before.remark || '') && f.status === before.status){
+  if (f.address === before.address && f.remark === (before.remark || '')
+      && f.status === before.status && f.focused === before.focused){
     wHint('内容没有变化，不需要保存', true); return;
   }
   if (!await confirmBox({
@@ -1247,6 +1333,29 @@ $('#btnWatchRefresh').onclick = () => { wHint(''); loadWatch(); };
     if (e.key === 'Enter'){ e.preventDefault(); addRow(); }
   });
 });
+
+// 查询框：输入防抖自动查，回车立即查，Esc 清空
+$('#wSearch').addEventListener('input', () => { syncSearchUI(); scheduleSearch(); });
+$('#wSearch').addEventListener('keydown', e => {
+  if (e.key === 'Enter'){ e.preventDefault(); applySearch(); }
+  else if (e.key === 'Escape'){ e.preventDefault(); $('#wSearch').value = ''; applySearch(); }
+});
+$('#wFocusOnly').addEventListener('change', () => {
+  watchFocusOnly = $('#wFocusOnly').checked;
+  loadWatch();
+});
+// 「查询」按钮：条件变了就查，没变就当刷新（手动重拉一次）
+$('#btnWatchSearch').onclick = () => {
+  clearTimeout(watchTimer);
+  wHint('');
+  if ($('#wSearch').value.trim() === watchQuery) loadWatch(); else applySearch();
+};
+$('#btnWatchClear').onclick = () => {
+  $('#wSearch').value = '';
+  applySearch();
+  $('#wSearch').focus();
+};
+syncSearchUI();
 
 detectWrite().then(() => {
   const h = location.hash;
