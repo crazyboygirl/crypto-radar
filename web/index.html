@@ -250,14 +250,17 @@ button.sm{padding:4px 10px;font-size:11.5px;border-radius:6px}
 
 .atable{min-width:986px}
 .atable .seq{color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap;width:52px}
-.atable .nm{font-weight:500;max-width:136px;word-break:break-word}
+/* 代币列：普通空投两行（项目名在上、币种符号在下），盲盒一行（币名 + 徽章） */
+.atable .tok{min-width:104px}
+.atable .tok .nm{font-weight:500;line-height:1.35;max-width:150px;word-break:break-word}
+.atable tr.isbox .tok .nm{max-width:168px}
 /* 盲盒标记：和数据里「（盲盒）」后缀呼应，做成小徽章省列宽 */
 .atable .boxbadge{display:inline-block;font-size:10px;line-height:1.5;padding:0 4px;
   margin-left:2px;border-radius:3px;font-weight:400;vertical-align:1px;
   color:var(--gold);background:rgba(212,160,60,.12);border:1px solid rgba(212,160,60,.32)}
-.atable tr.isbox .nm{max-width:150px}
 .atable .sym{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;
-  color:var(--gold);font-weight:500;white-space:nowrap;padding-right:18px}
+  color:var(--gold);font-weight:500;white-space:nowrap}
+.atable .tok .sym+.sym,.atable .tok .nm+.sym{margin-top:1px}
 .atable .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .atable .addr{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;
   color:var(--muted);word-break:break-all;line-height:1.5;min-width:230px;max-width:236px}
@@ -269,35 +272,33 @@ button.sm{padding:4px 10px;font-size:11.5px;border-radius:6px}
 .atable .ch b{font-weight:500;font-size:11.5px}
 .atable .ch i{display:block;font-style:normal;font-size:10px;color:var(--dim)}
 .atable td:last-child,.atable th:last-child{white-space:nowrap;padding-right:14px}
-/* 前三列（期号 / 项目 / 代币）固定，后面的列横向滑动。
+/* 前两列（期号 / 代币）固定，后面的列横向滑动。
    ① `.can-scroll` 由 JS 根据「真的溢出了」才打上，宽屏下这套规则完全不生效；
-   ② left 偏移取 JS 量到的前三列实际宽度（--aL2 / --aL3），列宽随内容变化也不会错位；
+   ② left 偏移取 JS 量到的期号列实际宽度（--aL2），列宽随内容变化也不会错位；
    ③ collapsed 表格里 sticky 单元格的背景会被相邻格穿透，这里改 separate + spacing 0
       （每格只画 bottom 一条边，视觉和 collapse 一致）；
    ④ sticky 单元格必须是实心背景，否则滚动时后面的文字会透出来。 */
 .atable{border-collapse:separate;border-spacing:0}
-.atable.can-scroll th:nth-child(-n+3),
-.atable.can-scroll td:nth-child(-n+3){
+.atable.can-scroll th:nth-child(-n+2),
+.atable.can-scroll td:nth-child(-n+2){
   position:sticky;z-index:2;background:var(--card);
 }
-.atable.can-scroll th:nth-child(-n+3){z-index:3}
+.atable.can-scroll th:nth-child(-n+2){z-index:3}
 .atable.can-scroll th:nth-child(1),.atable.can-scroll td:nth-child(1){left:0;min-width:46px}
-.atable.can-scroll th:nth-child(2),.atable.can-scroll td:nth-child(2){left:var(--aL2,52px)}
-.atable.can-scroll th:nth-child(3),.atable.can-scroll td:nth-child(3){
-  left:var(--aL3,208px);min-width:74px;
+.atable.can-scroll th:nth-child(2),.atable.can-scroll td:nth-child(2){
+  left:var(--aL2,52px);min-width:104px;
   border-right:1px solid var(--line);            /* 固定区与滑动区的分界线，跟着 sticky 一起走 */
   box-shadow:8px 0 8px -7px rgba(16,24,40,.2);
 }
-.atable.can-scroll th:nth-child(2),.atable.can-scroll td:nth-child(2){min-width:98px}
-.atable.can-scroll tbody tr:hover td:nth-child(-n+3){background:var(--card2)}
-.atable.can-scroll tbody tr.isbox td:nth-child(-n+3){background:var(--card)}
-/* 分界线外再铺一层 11px 渐隐：滚过去的内容在边界处被硬切会露出半截字符，看着像渲染错 */
-.atable.can-scroll th:nth-child(3)::after,
-.atable.can-scroll td:nth-child(3)::after{
+.atable.can-scroll tbody tr:hover td:nth-child(-n+2){background:var(--card2)}
+.atable.can-scroll tbody tr.isbox td:nth-child(-n+2){background:var(--card)}
+/* 分界线外再铺一层渐隐：滚过去的内容在边界处被硬切会露出半截字符，看着像渲染错 */
+.atable.can-scroll th:nth-child(2)::after,
+.atable.can-scroll td:nth-child(2)::after{
   content:'';position:absolute;top:0;bottom:-1px;right:-12px;width:12px;pointer-events:none;
   background:linear-gradient(90deg,rgba(255,255,255,.96),rgba(255,255,255,0));
 }
-.atable.can-scroll tbody tr:hover td:nth-child(3)::after{
+.atable.can-scroll tbody tr:hover td:nth-child(2)::after{
   background:linear-gradient(90deg,rgba(247,248,250,.96),rgba(247,248,250,0));
 }
 .atable.can-scroll tbody tr:last-child td:nth-child(-n+3){border-bottom:none}
@@ -708,7 +709,7 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
         <table class="wtable atable">
           <thead>
             <tr>
-              <th>期号</th><th>项目</th><th>代币</th><th>链</th><th>合约地址</th>
+              <th>期号</th><th>代币</th><th>链</th><th>合约地址</th>
               <th style="text-align:right">门槛</th><th style="text-align:right">扣分</th>
               <th style="text-align:right">每人</th><th style="text-align:right">额度</th>
               <th>领取开始</th><th>领取结束</th><th>状态</th>
@@ -725,7 +726,8 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
       数据来自币安官方 <b>query-alpha-airdrop</b> 接口，存放在本机 MySQL 的 <b>crypto_radar.alpha_airdrop</b> 表。<br>
       点右上角【<b>采集</b>】走<b>增量</b>：只拉库里还没有的期号，翻到已知期号就停（通常 1~2 页，不到 1 秒），
       不会整表覆盖；要清理下架活动或补更早期号，用命令行 <span style="font-family:ui-monospace,Menlo,monospace">python3 alphaairdrop.py collect</span> 跑全量。<br>
-      普通空投一期一行；<b>盲盒（activityType=box）一期含多个币种，按币种拆成多行</b>，项目名后带「盲盒」标记。<br>
+      <b>代币</b>列：普通空投上行是项目名、下行是币种符号；<b>盲盒</b>只有币名 + 「盲盒」小标记（它的项目名就是币名，不再重复）。<br>
+      普通空投一期一行；<b>盲盒（activityType=box）一期含多个币种，按币种拆成多行</b>。<br>
       每人数量为 level0 基础档，鼠标悬停可看 level0/level1/level2 三档明细；总额度是该币种各档配额合计。<br>
       <b>alphaId 是项目编号不是期号</b>；<b>合约地址是项目代币合约，不是空投发放方</b>。除采集外本页只读。
     </footer>
@@ -1652,16 +1654,21 @@ function alphaStatusBadge(s){
   return `<span class="st off">${esc(s || '—')}</span>`;
 }
 
-function alphaNameCell(r, q){
-  // 盲盒行在库里叫「ELSA（盲盒）」，展示时把后缀拆成徽章，搜索仍按完整名字命中
-  let n = r.name || '';
-  let badge = '';
-  if (r.isBox && n.endsWith('（盲盒）')){
-    n = n.slice(0, -4);
-    badge = ' <span class="boxbadge" title="盲盒活动：一期含多个币种，按币种拆行">盲盒</span>';
+// 项目名并进「代币」列：
+// 普通空投两行——项目名 / 代币符号；盲盒只留币名 + 徽章（盲盒行的项目名就是币名，重复没意义）。
+// 名称与符号相同时（如 TAKE/TAKE）也只留一行。
+function alphaTokenCell(r, q){
+  const sym = r.symbol ? hl(r.symbol, q) : '';
+  if (r.isBox){
+    const badge = ' <span class="boxbadge" title="盲盒活动：一期含多个币种，按币种拆行">盲盒</span>';
+    return `<div class="sym">${sym || '<span style="color:var(--dim)">—</span>'}${badge}</div>`;
   }
-  const txt = n ? hl(n, q) : '<span style="color:var(--dim)">—</span>';
-  return txt + badge;
+  let n = r.name || '';
+  if (n.endsWith('（盲盒）')) n = n.slice(0, -4);      // 兜底：activity_type 丢了也认后缀
+  const same = n && r.symbol && n.toLowerCase() === r.symbol.toLowerCase();
+  const nameLine = (n && !same) ? `<div class="nm">${hl(n, q)}</div>` : '';
+  const symLine = sym || (same ? hl(n, q) : '<span style="color:var(--dim)">—</span>');
+  return nameLine + `<div class="sym">${symLine}</div>`;
 }
 
 // 每人数量：盲盒只显示 level0 基础档，悬停看三档明细
@@ -1745,8 +1752,7 @@ function renderAlpha(){
     $('#aEmpty').style.display = 'none';
     body.innerHTML = slice.map(r => `<tr${r.isBox ? ' class="isbox"' : ''}>
       <td class="seq">${r.seq != null ? r.seq : '—'}</td>
-      <td class="nm">${alphaNameCell(r, q)}</td>
-      <td class="sym">${r.symbol ? hl(r.symbol, q) : '<span style="color:var(--dim)">—</span>'}</td>
+      <td class="tok">${alphaTokenCell(r, q)}</td>
       <td class="ch"><b>${esc(r.chain || '—')}</b><i>${esc(r.chainId || '')}</i></td>
       <td class="addr">${r.address ? hl(r.address, q)
                         : '<span style="color:var(--dim)">接口未返回</span>'}</td>
@@ -1763,20 +1769,18 @@ function renderAlpha(){
   syncAlphaSticky();
 }
 
-// 前三列固定：量出「期号 / 项目 / 代币」的真实列宽写进 CSS 变量（--aL2 / --aL3），
+// 前两列固定：量出期号列的真实宽度写进 CSS 变量（--aL2），代币列的 left 就靠它对齐；
 // 再按「是否真的溢出」决定要不要 sticky。只在可见时量——display:none 下宽度全是 0，
-// 写成 0px 会让三列叠在同一位置，滚动时糊成一团。
+// 写成 0px 会让两列叠在同一位置，滚动时糊成一团。
 function syncAlphaSticky(){
   const table = document.querySelector('.atable');
   if (!table) return;
   const wrap = table.closest('.wtable-wrap');
   const head = table.tHead && table.tHead.rows[0];
-  if (!wrap || !head || head.cells.length < 3) return;
+  if (!wrap || !head || head.cells.length < 2) return;
   const c1 = head.cells[0].getBoundingClientRect().width;
-  const c2 = head.cells[1].getBoundingClientRect().width;
-  if (c1 < 1 || c2 < 1) return;                 // 页面不可见，下次再量
+  if (c1 < 1) return;                           // 页面不可见，下次再量
   table.style.setProperty('--aL2', Math.round(c1) + 'px');
-  table.style.setProperty('--aL3', Math.round(c1 + c2) + 'px');
   table.classList.toggle('can-scroll', wrap.scrollWidth - wrap.clientWidth > 2);
 }
 
