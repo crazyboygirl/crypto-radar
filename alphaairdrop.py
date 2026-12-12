@@ -5,10 +5,12 @@
 数据来源：`POST https://www.binance.com/bapi/defi/v1/friendly/wallet-direct/buw/growth/query-alpha-airdrop`
 （空请求体即可，无需登录；分页用 `{"page":N,"rows":M}`，rows 上限 20）
 
-两条写库入口：
-1. `collect()`     —— 直接调接口拉全量、整表替换写库（页面上的【采集】按钮走这里）
-2. `import_csv()`  —— 把 `data/alpha_airdrop_contracts.csv` 这份历史快照灌进库
-   采集成功后会用最新数据回写那份 CSV，所以两条入口不会互相打脸。
+写库入口：
+1. `collect(incremental=True)` —— 页面【采集】按钮走这条：增量，只补库里没有的期号
+2. `collect()`                —— 全量，整表替换（清理下架活动 / 补更早期号时用）
+3. `import_csv()`             —— 一次性：把 `data/alpha_airdrop_contracts.csv` 这份历史快照灌进库
+
+**MySQL 是唯一真相，采集过程不写任何文件**。CSV 只在手动 `export` 时才生成。
 
 设计要点：
 - **普通空投（airdrop）一期一行；盲盒（box）一币一行**。同一个代币会发多期空投，每期门槛/
@@ -623,7 +625,7 @@ def db_seqs():
 
 
 def export_rows():
-    """把整表按 CSV 需要的列顺序取出来（增量采集后要重建 CSV，保证文件 == 库）。"""
+    """把整表按 CSV 列顺序取出来（只给 `export` 手动导出用，采集流程不再碰 CSV）。"""
     cols = ", ".join(COLUMNS)
     conn = _connect()
     try:
@@ -635,7 +637,7 @@ def export_rows():
         conn.close()
 
 
-def collect_new(on_page=None, timeout=25, update_csv=True):
+def collect_new(on_page=None, timeout=25, update_csv=False):
     """**增量采集**：只把库里没有的期号插进来，不整表替换、不删任何行。
 
     为什么能快：接口每页固定 6 条、大致按「新 → 旧」排，库内最新 401 期时第 1 页就是
@@ -700,10 +702,10 @@ def collect_new(on_page=None, timeout=25, update_csv=True):
         csv_note = ""
         if update_csv and rows:
             try:
-                # CSV 是全量快照：增量插入后从库里整表导出重建，保证「文件 == 库」
+                # 只在显式要求时导出（落库才是唯一真相，CSV 已退出采集流程）
                 write_csv(export_rows())
             except Exception as e:  # noqa: BLE001
-                csv_note = f"CSV 回写失败：{e}"
+                csv_note = f"CSV 导出失败：{e}"
 
         added = sorted(new_seqs, reverse=True)
         return {"mode": "incremental", "fetched": stat["fetched"], "pages": stat["pages"],
@@ -716,12 +718,15 @@ def collect_new(on_page=None, timeout=25, update_csv=True):
         _COLLECT_LOCK.release()
 
 
-def collect(on_page=None, timeout=25, workers=6, update_csv=True, incremental=False):
+def collect(on_page=None, timeout=25, workers=6, update_csv=False, incremental=False):
     """从币安接口拉全量 → 整表替换写库（`incremental=True` 时改走增量，只补新期号）。
 
     为什么默认是整表替换而不是 upsert：接口本来就返回全量历史，而早期 19 条活动没有
     `config_sequence`，唯一键命中不了，upsert 会越插越多。整表替换保证「库 == 接口快照」，
     点多少次结果都一样，也不会留下上一版才有的下架活动。
+
+    落库即终点，**不再回写 CSV**（`update_csv=True` 才会写，正常流程用不到；
+    想拿一份文件就跑 `python3 alphaairdrop.py export`）。
     """
     if incremental:
         return collect_new(on_page=on_page, timeout=timeout, update_csv=update_csv)
@@ -800,7 +805,7 @@ def collect(on_page=None, timeout=25, workers=6, update_csv=True, incremental=Fa
             try:
                 write_csv(rows)
             except Exception as e:  # noqa: BLE001
-                csv_note = f"CSV 回写失败：{e}"     # 只是存档，写不进去不影响库
+                csv_note = f"CSV 导出失败：{e}"     # 只是附带存档，写不进去不影响库
 
         return {"fetched": len(cfgs), "rows": len(rows), "periods": len(all_seqs),
                 "latestSeq": all_seqs[0] if all_seqs else 0,
@@ -1023,6 +1028,12 @@ if __name__ == "__main__":
     if action == "drop":
         drop_table()
         print(f"已删除 {DB_NAME}.{TABLE}")
+        sys.exit(0)
+    if action == "export":
+        # 手动导出：采集已不再自动写 CSV，需要文件时跑这一条
+        rows = export_rows()
+        p = write_csv(rows, sys.argv[2] if len(sys.argv) > 2 else None)
+        print(f"已导出 {len(rows)} 行 → {p}")
         sys.exit(0)
     if action in ("collect", "collect-new"):
         inc = action == "collect-new"

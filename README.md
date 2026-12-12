@@ -101,9 +101,9 @@ crypto-bottom-radar/
 ├── coinglass_etf.py CoinGlass 网页 ETF 抓取（Chrome headless + CDP，无 key）
 ├── start.sh        一键启动
 ├── watchlist.py    币圈监控地址表读写（MySQL crypto_radar.monitor_addresses，pymysql 延迟导入）
-├── alphaairdrop.py 币安 Alpha 空投表读写（MySQL crypto_radar.alpha_airdrop，含接口采集、盲盒按币拆行、CSV 导入）
+├── alphaairdrop.py 币安 Alpha 空投表读写（MySQL crypto_radar.alpha_airdrop，含增量/全量采集、盲盒按币拆行、CSV 导入导出）
 ├── web/index.html  看板（原生 JS + Canvas，左侧导航：币圈雷达〔底部雷达/数字货币〕+ 币圈监控〔地址表 CRUD〕+ Alpha 历史〔空投期次〕）
-└── data/           radar.db、cache/、alpha_airdrop_contracts.csv（Alpha 空投清单快照）
+└── data/           radar.db、cache/、alpha_airdrop_contracts.csv（Alpha 历史快照，已冻结：采集不再回写）
 ```
 
 ---
@@ -340,14 +340,16 @@ Content-Type: application/json
 {"page":1,"rows":20}        # ⚠️ 每页固定返回 6 条，rows/pageSize/limit 传多大都没用；GET 会返回 000002 illegal parameter
 ```
 
-抓全量共 **383 条 / 64 页**，落到 `data/alpha_airdrop_contracts.csv`（UTF-8 BOM，Excel 直接开不乱码），
-再由 `alphaairdrop.py` 灌进 MySQL 的 `crypto_radar.alpha_airdrop`。
+抓全量共 **383 条 / 64 页**，直接写进 MySQL 的 `crypto_radar.alpha_airdrop`。
+**库是唯一真相，采集全程不落任何文件**；`data/alpha_airdrop_contracts.csv` 只是当初一次性导入的
+历史快照（已冻结，不再随采集更新），想导一份就跑 `export`。
 
 ```bash
 python3 alphaairdrop.py collect-new  # 增量：只补库里没有的期号（页面【采集】按钮走这条，通常 1~2 页 / <1 秒）
-python3 alphaairdrop.py collect      # 全量：整表覆盖写库 + 回写 CSV（清理下架活动、补历史缺口时用）
-python3 alphaairdrop.py import   # 建表 + 用本地 CSV 全量导入（幂等，重复跑结果一致）
-python3 alphaairdrop.py drop     # 删表（改了表结构才用，会丢数据）
+python3 alphaairdrop.py collect      # 全量：整表覆盖写库（清理下架活动、补历史缺口时用）
+python3 alphaairdrop.py export       # 手动导出 CSV（默认写 data/alpha_airdrop_contracts.csv，可传路径）
+python3 alphaairdrop.py import       # 建表 + 用本地 CSV 全量导入（幂等，重复跑结果一致）
+python3 alphaairdrop.py drop         # 删表（改了表结构才用，会丢数据）
 ```
 
 ### 表结构
@@ -443,7 +445,7 @@ python3 alphaairdrop.py drop     # 删表（改了表结构才用，会丢数据
    只判断前者不够——接口顺序偶尔不严格倒序，会把新期号排到后面；
 4. 只把新期号对应的配置转成行（盲盒照旧按币拆行），`INSERT ... ON DUPLICATE KEY UPDATE`
    写入（唯一键 `uk_seq_addr` 兜底，重复点也不会插出重复行）；落在同页的已知期号会被顺手刷新；
-5. 有新增时从库里整表导出、原子重写 `data/alpha_airdrop_contracts.csv`，保证「文件 == 库」；
+5. 落库即结束——**不写任何文件**（CSV 已退出采集流程，需要文件跑 `python3 alphaairdrop.py export`）；
 6. 返回 `mode=incremental` / `pages` / `added` / `rows` / `periods` / `latestSeq`。
 
 增量的三个已知取舍（都靠全量 `python3 alphaairdrop.py collect` 兜底）：
@@ -557,6 +559,11 @@ CoinGlass 网页比 Coinucation 早一个交易日。`server.main()`（`radar.py
   增改删仍然全部走二次确认（弹窗按「旧 → 新」对比重点状态）。
   **注意**：查询和重点筛选都在 SQL 侧完成，不要退化成前端过滤——前端只拿到 LIMIT 500 的窗口，
   在库里过滤才是准的。`status`/`focused` 在 `PUT` 里都是「不传＝不改」，别写成默认 0。
+- 2026-12-13 采集不再写 CSV：MySQL 是唯一真相，`collect()` / `collect_new()` 的 `update_csv` 默认改为 `False`，
+  采集流程里没有任何文件 IO（之前每次增量有新增就整表导出重建 CSV，还为了「逐字节一致」维护
+  `_csv_cell` 的 Decimal→float 转换，纯属自找麻烦）。`data/alpha_airdrop_contracts.csv` 保留为
+  当初一次性导入的历史快照（已冻结，不再随采集变化）。需要文件时手动跑 `python3 alphaairdrop.py export [路径]`。
+  `import_csv()` 仍在，只用于「拿一份旧 CSV 重建库」这种一次性场景。
 - 2026-12-13 页面【采集】改成增量：原先点一次就翻 64 页整表 DELETE+INSERT（3~6 秒），现在只补库里没有的期号。
   `db_seqs()` 取库内期号集合/最大值 → `fetch_new()` 从第 1 页往后翻，扫完一页判断「整页已知且不比库内新」就停，
   正常情况 1 页 0.4~0.5 秒；有新期时第 2 页确认后才停，0.7 秒。写入用 `INSERT ... ON DUPLICATE KEY UPDATE`
