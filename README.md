@@ -70,8 +70,9 @@ crypto-bottom-radar/
 ├── coinglass_etf.py CoinGlass 网页 ETF 抓取（Chrome headless + CDP，无 key）
 ├── start.sh        一键启动
 ├── watchlist.py    币圈监控地址表读写（MySQL crypto_radar.monitor_addresses，pymysql 延迟导入）
-├── web/index.html  看板（原生 JS + Canvas，左侧导航：币圈雷达〔底部雷达/数字货币〕+ 币圈监控〔地址表 CRUD〕）
-└── data/           radar.db 与 cache/
+├── alphaairdrop.py 币安 Alpha 空投活动表读写（MySQL crypto_radar.alpha_airdrop，含 CSV 导入）
+├── web/index.html  看板（原生 JS + Canvas，左侧导航：币圈雷达〔底部雷达/数字货币〕+ 币圈监控〔地址表 CRUD〕+ Alpha 历史〔空投期次〕）
+└── data/           radar.db、cache/、alpha_airdrop_contracts.csv（Alpha 空投清单快照）
 ```
 
 ---
@@ -221,6 +222,7 @@ Sorsa 成功时**只用 X、不混源**（阈值是按单一语料标的，混�
 | POST | `/api/watchlist` | 新增，JSON `{address, remark, tag, status, focused}`；409=地址重复，400=校验失败 |
 | PUT | `/api/watchlist/<id>` | 修改（同上字段，`tag` / `status` / `focused` 可省略＝不改该列）；404=不存在 |
 | DELETE | `/api/watchlist/<id>` | 删除；404=不存在 |
+| GET | `/api/alpha` | Alpha 空投全部期次（只读）。可选 `?q=关键词`（项目名/代币符号/合约地址/alphaId 模糊匹配）、`?chain=BSC`；返回 `rows` / `count` / `summary`（基于筛选结果）/ `chains`（下拉框用）/ `db` |
 
 `config.DB` 支持环境变量 `RADAR_DB` 覆盖，方便拿临时库做回归：
 
@@ -291,6 +293,78 @@ RADAR_DB=/tmp/test.db python3 radar.py collect
 列表列：`# / 地址 / 备注 / 标签 / 状态 / 重点 / 创建时间 / 修改时间 / 操作`。地址**完整展示、不截断**
 （`word-break` 换行），窄屏下表格整体横向滚动，不会压成一行一个字。重点列显示 `★ 重点` 或 `—`；
 标签做成小胶囊，单行显示、超长省略号（`title` 里有完整值），空标签显示 `—`。
+
+---
+
+## 币安 Alpha 空投表（alpha_airdrop）
+
+数据来自币安官方接口，**空请求体就能调，无需登录、无需 key**：
+
+```bash
+POST https://www.binance.com/bapi/defi/v1/friendly/wallet-direct/buw/growth/query-alpha-airdrop
+Content-Type: application/json
+{"page":1,"rows":20}        # rows 上限 20；GET 会返回 000002 illegal parameter
+```
+
+抓全量 64 页共 **383 条**活动，落到 `data/alpha_airdrop_contracts.csv`（UTF-8 BOM，Excel 直接开不乱码），
+再由 `alphaairdrop.py` 灌进 MySQL 的 `crypto_radar.alpha_airdrop`。
+
+```bash
+python3 alphaairdrop.py import   # 建表 + 全量导入（幂等，重复跑结果一致）
+python3 alphaairdrop.py drop     # 删表（改了表结构才用，会丢数据）
+```
+
+### 表结构
+
+一期一行，19 列，每个字段都写了数据库备注（`SHOW FULL COLUMNS FROM alpha_airdrop` 可核对）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | BIGINT UNSIGNED | 主键自增 |
+| `config_sequence` | INT NULL | 币安活动期号，**唯一键**；越大越新，早期活动为空 |
+| `config_name` | VARCHAR(128) | 项目名（如 AriaAI） |
+| `token_symbol` | VARCHAR(32) | 代币符号（如 ARIA） |
+| `alpha_id` | VARCHAR(32) NULL | 币安项目编号（如 `ALPHA_332`） |
+| `chain` / `chain_id` | VARCHAR(16) | 链名 / 币安链标识（56=BSC，8453=Base，CT_50x=Sui…） |
+| `addr_type` | VARCHAR(8) | `EVM` / `非EVM` / `无地址` |
+| `contract_address` | VARCHAR(128) | 项目代币合约（**不是空投发放方**） |
+| `points_threshold` | DECIMAL(10,2) | 领取所需 Alpha 积分门槛 |
+| `deduct_points` | DECIMAL(10,2) | 领取扣除积分 |
+| `airdrop_amount` | DECIMAL(20,4) | 每人可得代币数量 |
+| `total_quota` | INT | 空投总额度（份数） |
+| `claim_start` / `claim_end` | DATETIME | 领取窗口（北京时间） |
+| `status` | VARCHAR(16) | 活动状态（当前全部 ended） |
+| `project_type` | VARCHAR(32) | `circulating` / `initial` |
+| `imported_at` / `updated_at` | DATETIME | 入库 / 更新时间 |
+
+### 三个必须知道的坑
+
+1. **`alpha_id` 不是期号，是项目编号**。同一个项目发多期空投时它不变——AriaAI 的 `ALPHA_332`
+   有 2025-08-21 和 2026-12-11 两期；SOON 的 `ALPHA_199` 发过 4 期。所以唯一键只能是
+   `config_sequence`，`alpha_id` 只建普通索引。
+2. **`contract_address` 也不能唯一**：同一项目的多期指向同一个代币合约（344 条 EVM 地址去重后只有 301 个）。
+3. **这些是项目代币合约，不是空投发放地址**。真正的空投由币安 Alpha 系统内部发放，链上由
+   币安热钱包批量转账（`0x73D8bD54F7Cf5FAb43fE4Ef40A62D390644946Db` 那类）。想监控「要发空投」
+   盯项目合约；想监控「已经发了」盯币安热钱包。
+
+早期 19 条活动没有 `config_sequence` / 项目名 / 合约地址，只有门槛和时间，这些列存 `NULL`
+——MySQL 唯一索引允许多个 `NULL`，不会互相顶掉。
+
+### 页面：左侧导航第三项「Alpha 历史」（`#alpha`）
+
+只读列表，383 期全量展示，`GET /api/alpha` 一次拉完（约 200 KB），前端在内存里筛选，输入零延迟。
+
+- **概览卡片**：总期数 / 项目数（按 alphaId 去重）/ EVM 合约数 / 时间跨度 + 一行链分布。数字取接口的
+  `summary`（全量），**不随筛选跳动**——避免一边搜一边看统计闪烁。
+- **筛选**：一个搜索框（项目名 / 代币符号 / 合约地址 / alphaId 四列任一模糊命中，260ms 防抖，
+  回车立即筛，Esc 清空）+ 一个链下拉（选项来自 `chains()`，带条数）。两者 AND 叠加。
+  副标题显示「匹配 N 期 · 全表 M 期 · 查询「xxx」· 链 X」。
+- **分页**：每页 50 期，页码窗口是「当前页 ±1 + 首尾页」，中间用 `…`；翻页后平滑滚到表格顶部。
+- **列**：期号 / 项目 / 代币 / 链（主行链名、次行 chainId）/ 合约地址（**完整不截断**，等宽字体）/
+  门槛 / 扣分 / 每人 / 额度 / 领取开始 / 状态。`min-width:1046px` + 外层 `overflow-x:auto`，
+  1440 宽屏能完整放下，更窄就整体横向滚动。
+- **为什么本地筛而不走 SQL**：383 行一次拉完不到 200 KB，本地 `filter` 是微秒级；走接口每敲一个字要
+  往返一次、还要防抖排队，体验反而差。接口的 `?q=` / `?chain=` 仍然保留，供脚本和将来数据量变大时用。
 
 ---
 
@@ -394,6 +468,20 @@ CoinGlass 网页比 Coinucation 早一个交易日。`server.main()`（`radar.py
   增改删仍然全部走二次确认（弹窗按「旧 → 新」对比重点状态）。
   **注意**：查询和重点筛选都在 SQL 侧完成，不要退化成前端过滤——前端只拿到 LIMIT 500 的窗口，
   在库里过滤才是准的。`status`/`focused` 在 `PUT` 里都是「不传＝不改」，别写成默认 0。
+- 2026-12-13 新增导航【Alpha 历史】(`#alpha`)：只读展示 `alpha_airdrop` 全表 383 期。
+  新增 `GET /api/alpha`（`alphaairdrop.list_rows/summary/chains`），前端一次拉全量、本地筛选、
+  每页 50 期分页，概览卡片取全量统计。表格 11 列、`min-width:1046px`；
+  1440 宽屏下所有列完整可见（首版 `min-width:1150px` 把「状态」列挤出视口，改小后解决）。
+  探针实测：搜 `aria` → 3 期、叠加 `Sui` → 0 期（空态正常）、只看 `Sui` → 20 期、
+  翻第 2 页首期号 339，全部符合预期。
+- 2026-12-13 新增币安 Alpha 空投表：`crypto_radar.alpha_airdrop`（19 列、一期一行、每列带备注），
+  数据源是币安官方 `query-alpha-airdrop` 接口（POST 空体即可，`{"page","rows"}` 分页，共 383 条），
+  全量快照落 `data/alpha_airdrop_contracts.csv`，由新增的 `alphaairdrop.py` 幂等导入
+  （`import` / `drop` 两个命令）。唯一键用 `config_sequence`。
+  **踩的坑**：一开始把 `alpha_id` 当每期唯一编号建了唯一索引，导入直接报
+  `1062 Duplicate entry 'ALPHA_1228'` —— 实际上 `alpha_id` 是**项目级编号**，
+  同一项目多期共用（AriaAI `ALPHA_332` 两期、SOON `ALPHA_199` 四期，38 个编号重复、涉及 82 行）。
+  改成 `config_sequence` 唯一（364 条非空零重复）+ `alpha_id` 普通索引后一次通过。
 - 2026-12-13 新增【币圈监控】：MySQL `crypto_radar.monitor_addresses` 监控地址表 + 页面增删改查。
   字段 `id / address / remark / status / created_at / updated_at`，**每个字段都写了数据库备注**；
   `address` 唯一索引（`utf8mb4_0900_ai_ci`，大小写不敏感），`status` TINYINT 1=启用 0=停用，

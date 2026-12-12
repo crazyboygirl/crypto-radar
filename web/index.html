@@ -239,6 +239,31 @@ button.sm{padding:4px 10px;font-size:11.5px;border-radius:6px}
   border:1px solid var(--line);border-radius:20px;padding:1px 8px;margin-left:7px;
   vertical-align:1px;font-variant-numeric:tabular-nums}
 
+/* ---------- Alpha 历史项目 ---------- */
+.astats{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px}
+.astat{background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:11px 13px}
+.astat .k{font-size:10.5px;color:var(--dim);letter-spacing:.4px;white-space:nowrap}
+.astat .v{font-size:19px;font-weight:600;line-height:1.3;font-variant-numeric:tabular-nums;margin-top:1px}
+.astat .v small{font-size:11px;font-weight:400;color:var(--muted);margin-left:2px}
+.astat .d{font-size:10.5px;color:var(--dim);margin-top:2px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+
+.atable{min-width:1046px}
+.atable .seq{color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap;width:52px}
+.atable .nm{font-weight:500;max-width:148px;word-break:break-word}
+.atable .sym{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;
+  color:var(--gold);font-weight:500;white-space:nowrap}
+.atable .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.atable .addr{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;
+  color:var(--muted);word-break:break-all;line-height:1.5;min-width:286px}
+.atable .ch{white-space:nowrap}
+.atable .ch b{font-weight:500;font-size:11.5px}
+.atable .ch i{display:block;font-style:normal;font-size:10px;color:var(--dim)}
+.atable td:last-child,.atable th:last-child{white-space:nowrap;padding-right:14px}
+.apager{display:flex;align-items:center;justify-content:center;gap:5px;padding:14px 0 2px;flex-wrap:wrap}
+.apager .pinfo{font-size:11.5px;color:var(--dim);margin:0 8px;font-variant-numeric:tabular-nums}
+.apager button[disabled]{opacity:.42;cursor:not-allowed}
+
 /* 二次确认弹窗 */
 .mask{position:fixed;inset:0;background:rgba(16,24,40,.38);display:none;
   align-items:center;justify-content:center;z-index:80;padding:20px}
@@ -335,6 +360,11 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
         <span class="ni-ico">◈</span>
         <span class="ni-t">币圈监控</span>
         <span class="ni-d">监控地址表</span>
+      </div>
+      <div class="nav-item" data-view="alpha">
+        <span class="ni-ico">◇</span>
+        <span class="ni-t">Alpha 历史</span>
+        <span class="ni-d">币安空投期次</span>
       </div>
     </nav>
     <div class="side-foot">
@@ -524,6 +554,61 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
       带 ★ 重点关注的地址置顶显示；可按地址、备注或标签查询，也可只看重点关注。增、改、删都只允许在运行服务的本机发起，每次操作先弹确认框。
     </footer>
   </div><!-- /view-monitor -->
+
+  <div class="view" id="view-alpha">
+    <div class="page-head">
+      <div>
+        <h2>Alpha 历史项目</h2>
+        <div class="page-sub">币安 Alpha 空投全部期次 · <span id="alphaDb">MySQL · crypto_radar.alpha_airdrop</span></div>
+      </div>
+      <div class="page-actions">
+        <span class="upd" id="alphaUpdated">—</span>
+        <button id="btnAlphaRefresh">刷新</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="astats" id="alphaStats"></div>
+    </div>
+
+    <div class="panel">
+      <h3>活动列表<span class="wcount" id="alphaCount">0</span></h3>
+      <div class="sub" id="alphaSub">加载中…</div>
+      <div class="wsearch">
+        <input id="aSearch" class="winput" type="search"
+               placeholder="按项目名 / 代币符号 / 合约地址 / alphaId 查询"
+               maxlength="128" autocomplete="off" spellcheck="false"
+               title="输入即筛（260ms 防抖）；四列任一命中即返回；Esc 清空">
+        <button id="btnAlphaSearch" class="primary">查询</button>
+        <button id="btnAlphaClear" class="sm" title="清空查询" style="display:none">清空</button>
+        <select id="aChain" class="winput" style="flex:0 0 130px;max-width:130px" title="按链筛选">
+          <option value="">全部链</option>
+        </select>
+        <span class="skey">一期一行 · 输入即筛</span>
+      </div>
+      <div class="wtable-wrap">
+        <table class="wtable atable">
+          <thead>
+            <tr>
+              <th>期号</th><th>项目</th><th>代币</th><th>链</th><th>合约地址</th>
+              <th style="text-align:right">门槛</th><th style="text-align:right">扣分</th>
+              <th style="text-align:right">每人</th><th style="text-align:right">额度</th>
+              <th>领取开始</th><th>状态</th>
+            </tr>
+          </thead>
+          <tbody id="aBody"></tbody>
+        </table>
+      </div>
+      <div class="empty" id="aEmpty" style="display:none">没有匹配的活动</div>
+      <div class="apager" id="aPager"></div>
+    </div>
+
+    <footer>
+      数据来自币安官方 <b>query-alpha-airdrop</b> 接口，存放在本机 MySQL 的 <b>crypto_radar.alpha_airdrop</b> 表。<br>
+      一期一行：同一项目发多期空投会占多行（<b>alphaId 是项目编号，不是期号</b>）；<b>合约地址是项目代币合约，不是空投发放方</b>。<br>
+      早期 19 条活动接口未返回项目名与合约地址，显示为「—」。本页只读。
+    </footer>
+  </div><!-- /view-alpha -->
 
   </div><!-- /main-inner -->
   </main>
@@ -860,14 +945,17 @@ window.addEventListener('resize', () => {
 /* ---------- 导航切换：左侧一级导航 + 币圈雷达内的子标签 ---------- */
 let stablePolling = false;
 
-// 一级：币圈雷达 / 币圈监控
+// 一级：币圈雷达 / 币圈监控 / Alpha 历史
+const VIEW_SEL = {radar: '#view-radar', monitor: '#view-monitor', alpha: '#view-alpha'};
 function setActiveView(name){
   document.querySelectorAll('#nav .nav-item').forEach(t =>
     t.classList.toggle('active', t.dataset.view === name));
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
-  const el = name === 'monitor' ? $('#view-monitor') : $('#view-radar');
+  const el = $(VIEW_SEL[name] || '#view-radar');
   if (el) el.classList.add('active');
-  if (name === 'monitor') loadWatch();     // 切到监控页才拉数据，不拖累雷达页首屏
+  // 各页数据按需加载，不拖累雷达页首屏
+  if (name === 'monitor') loadWatch();
+  if (name === 'alpha') loadAlpha();
 }
 
 // 二级：底部雷达 / 数字货币，两个子视图各带自己的右上角操作组
@@ -894,9 +982,10 @@ function navToSub(sub){
 }
 
 function navToView(name){
-  if (name === 'monitor'){
-    setActiveView('monitor');
-    if (location.hash !== '#monitor') history.replaceState(null, '', '#monitor');
+  if (name === 'monitor' || name === 'alpha'){
+    setActiveView(name);
+    const h = '#' + name;
+    if (location.hash !== h) history.replaceState(null, '', h);
   } else {
     // 已经在币圈雷达里点同名导航，保持当前子标签不跳
     navToSub($('#view-radar').classList.contains('active') ? currentSub() : 'radar');
@@ -914,10 +1003,11 @@ document.querySelectorAll('#subnav .subtab').forEach(tab => {
   tab.onclick = () => navToSub(tab.dataset.sub);
 });
 
-// 地址栏：#radar / #stable 落在币圈雷达，#monitor 落在币圈监控
+// 地址栏：#radar / #stable 落在币圈雷达，#monitor / #alpha 是独立页
 function route(){
   const h = location.hash;
   if (h === '#monitor'){ setActiveView('monitor'); }
+  else if (h === '#alpha'){ setActiveView('alpha'); }
   else { setActiveView('radar'); setSubView(h === '#stable' ? 'stable' : 'radar'); }
 }
 window.addEventListener('hashchange', route);
@@ -1377,9 +1467,219 @@ $('#btnWatchClear').onclick = () => {
 };
 syncSearchUI();
 
+/* ---------- Alpha 历史项目（只读） ---------- */
+const ALPHA_PAGE = 50;          // 每页 50 期，383 期共 8 页
+let alphaAll = [];              // 接口返回的全量（一次拉完，本地筛选，零延迟）
+let alphaRows = [];             // 当前筛选结果
+let alphaPage = 1;
+let alphaQuery = '';
+let alphaChain = '';
+let alphaLoading = false;
+let alphaPending = false;
+let alphaTimer = null;
+let alphaSummary = null;        // 全量概览（不随筛选变，避免数字来回跳）
+
+// 数字格式化：null → —，其余按需求补小数位
+function fmtA(v, d = 0){
+  if (v == null || v === '') return '—';
+  const n = Number(v);
+  if (!Number.isFinite(n)) return esc(v);
+  return n.toLocaleString('zh-CN', {minimumFractionDigits: 0, maximumFractionDigits: d});
+}
+const alphaStatusText = s => ({ended: '已结束', active: '进行中', upcoming: '未开始'}[s] || s || '—');
+function alphaStatusBadge(s){
+  if (s === 'ended') return '<span class="st off">已结束</span>';
+  if (s === 'active') return '<span class="st on">进行中</span>';
+  return `<span class="st off">${esc(s || '—')}</span>`;
+}
+
+function renderAlphaStats(){
+  const el = $('#alphaStats');
+  if (!alphaSummary){ el.innerHTML = ''; return; }
+  const s = alphaSummary;
+  const span = (s.earliest || '').slice(0, 7).replace('-', '/');
+  const span2 = (s.latest || '').slice(0, 7).replace('-', '/');
+  const chainTxt = (s.byChain || []).map(([k, v]) => `${k} ${v}`).join(' · ');
+  el.innerHTML = `
+    <div class="astat"><div class="k">总期数</div><div class="v">${fmtA(s.total)}<small>期</small></div>
+      <div class="d">${s.earliest ? esc(s.earliest.slice(0, 10)) : '—'} 起</div></div>
+    <div class="astat"><div class="k">项目数</div><div class="v">${fmtA(s.projects)}<small>个</small></div>
+      <div class="d">按 alphaId 去重</div></div>
+    <div class="astat"><div class="k">EVM 合约</div><div class="v">${fmtA(s.evm)}<small>条</small></div>
+      <div class="d">可直接链上监控</div></div>
+    <div class="astat"><div class="k">时间跨度</div><div class="v" style="font-size:15px">${esc(span)} → ${esc(span2)}</div>
+      <div class="d">领取开始时间</div></div>
+    <div class="astat" style="grid-column:1/-1"><div class="k">链分布</div>
+      <div class="d" style="white-space:normal;margin-top:3px;font-size:11.5px;color:var(--muted)">${esc(chainTxt || '—')}</div></div>`;
+}
+
+function alphaSubText(){
+  let t = `匹配 ${alphaRows.length} 期 · 全表 ${alphaAll.length} 期`;
+  if (alphaQuery) t += ` · 查询「${alphaQuery}」`;
+  if (alphaChain) t += ` · 链 ${alphaChain}`;
+  return t;
+}
+
+function renderAlphaPager(total){
+  const box = $('#aPager');
+  const pages = Math.max(1, Math.ceil(total / ALPHA_PAGE));
+  if (pages <= 1){ box.innerHTML = ''; return; }
+  // 页码窗口：当前页前后各 2 页，首尾页固定显示，中间用 …
+  const nums = new Set([1, pages, alphaPage - 1, alphaPage, alphaPage + 1]);
+  const list = [...nums].filter(n => n >= 1 && n <= pages).sort((a, b) => a - b);
+  let html = `<button class="sm" data-p="${alphaPage - 1}" ${alphaPage === 1 ? 'disabled' : ''}>上一页</button>`;
+  let prev = 0;
+  for (const n of list){
+    if (prev && n - prev > 1) html += '<span class="pinfo">…</span>';
+    html += `<button class="sm${n === alphaPage ? ' primary' : ''}" data-p="${n}">${n}</button>`;
+    prev = n;
+  }
+  html += `<button class="sm" data-p="${alphaPage + 1}" ${alphaPage === pages ? 'disabled' : ''}>下一页</button>`;
+  html += `<span class="pinfo">共 ${pages} 页</span>`;
+  box.innerHTML = html;
+}
+
+function renderAlpha(){
+  const q = alphaQuery;
+  const total = alphaRows.length;
+  const pages = Math.max(1, Math.ceil(total / ALPHA_PAGE));
+  if (alphaPage > pages) alphaPage = pages;
+  const start = (alphaPage - 1) * ALPHA_PAGE;
+  const slice = alphaRows.slice(start, start + ALPHA_PAGE);
+
+  $('#alphaCount').textContent = total;
+  $('#alphaSub').textContent = alphaSubText();
+
+  const body = $('#aBody');
+  if (!slice.length){
+    body.innerHTML = '';
+    $('#aEmpty').style.display = 'block';
+    $('#aEmpty').textContent = alphaAll.length ? '没有匹配的活动，换个关键词试试' : '表里还没有数据';
+  } else {
+    $('#aEmpty').style.display = 'none';
+    body.innerHTML = slice.map(r => `<tr>
+      <td class="seq">${r.seq != null ? r.seq : '—'}</td>
+      <td class="nm">${r.name ? hl(r.name, q) : '<span style="color:var(--dim)">—</span>'}</td>
+      <td class="sym">${r.symbol ? hl(r.symbol, q) : '<span style="color:var(--dim)">—</span>'}</td>
+      <td class="ch"><b>${esc(r.chain || '—')}</b><i>${esc(r.chainId || '')}</i></td>
+      <td class="addr">${r.address ? hl(r.address, q)
+                        : '<span style="color:var(--dim)">接口未返回</span>'}</td>
+      <td class="num">${fmtA(r.threshold, 2)}</td>
+      <td class="num">${fmtA(r.deduct, 2)}</td>
+      <td class="num">${fmtA(r.amount, 4)}</td>
+      <td class="num">${r.quota != null ? fmtA(r.quota) : '—'}</td>
+      <td class="time">${r.claimStart || '—'}</td>
+      <td>${alphaStatusBadge(r.status)}</td>
+    </tr>`).join('');
+  }
+  renderAlphaPager(total);
+}
+
+// 本地筛选：383 行在内存里过滤，输入零延迟，不用每敲一个字就打一次库
+function applyAlphaFilter(resetPage){
+  const q = alphaQuery.trim().toLowerCase();
+  alphaRows = alphaAll.filter(r => {
+    if (alphaChain && r.chain !== alphaChain) return false;
+    if (!q) return true;
+    return (r.name || '').toLowerCase().includes(q)
+        || (r.symbol || '').toLowerCase().includes(q)
+        || (r.address || '').toLowerCase().includes(q)
+        || (r.alphaId || '').toLowerCase().includes(q);
+  });
+  if (resetPage) alphaPage = 1;
+  renderAlpha();
+}
+
+function fillChainSelect(chains){
+  const sel = $('#aChain');
+  const keep = sel.value;
+  sel.innerHTML = '<option value="">全部链</option>' +
+    chains.map(([c, n]) => `<option value="${esc(c)}">${esc(c)}（${n}）</option>`).join('');
+  sel.value = chains.some(([c]) => c === keep) ? keep : '';
+  alphaChain = sel.value;
+}
+
+function syncAlphaSearchUI(){
+  $('#btnAlphaClear').style.display = $('#aSearch').value.trim() ? '' : 'none';
+}
+
+async function loadAlpha(){
+  if (alphaLoading){ alphaPending = true; return; }
+  alphaLoading = true;
+  try{
+    const r = await fetch('/api/alpha', {cache: 'no-store'});
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.msg || ('HTTP ' + r.status));
+    alphaAll = Array.isArray(d.rows) ? d.rows : [];
+    alphaSummary = d.summary || null;
+    if (d.db) $('#alphaDb').textContent = 'MySQL ' + d.db.host + ' · ' + d.db.database + '.' + d.db.table;
+    $('#alphaUpdated').textContent = '更新于 ' +
+      new Date().toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit'});
+    fillChainSelect(d.chains || []);
+    renderAlphaStats();
+    applyAlphaFilter(true);
+  }catch(e){
+    alphaAll = []; alphaRows = []; alphaSummary = null;
+    renderAlphaStats();
+    renderAlpha();
+    $('#aEmpty').style.display = 'block';
+    $('#aEmpty').textContent = '读取失败：' + e.message;
+  }finally{
+    alphaLoading = false;
+    if (alphaPending){ alphaPending = false; loadAlpha(); }
+  }
+}
+
+function scheduleAlphaFilter(){
+  clearTimeout(alphaTimer);
+  alphaTimer = setTimeout(() => { alphaQuery = $('#aSearch').value.trim(); applyAlphaFilter(true); }, 260);
+}
+
+$('#aSearch').addEventListener('input', () => { syncAlphaSearchUI(); scheduleAlphaFilter(); });
+$('#aSearch').addEventListener('keydown', e => {
+  if (e.key === 'Enter'){
+    e.preventDefault();
+    clearTimeout(alphaTimer);
+    alphaQuery = $('#aSearch').value.trim();
+    applyAlphaFilter(true);
+  } else if (e.key === 'Escape'){
+    e.preventDefault();
+    $('#aSearch').value = ''; syncAlphaSearchUI();
+    alphaQuery = ''; applyAlphaFilter(true);
+  }
+});
+$('#btnAlphaSearch').onclick = () => {
+  clearTimeout(alphaTimer);
+  alphaQuery = $('#aSearch').value.trim();
+  applyAlphaFilter(true);
+};
+$('#btnAlphaClear').onclick = () => {
+  $('#aSearch').value = ''; syncAlphaSearchUI();
+  alphaQuery = ''; applyAlphaFilter(true);
+  $('#aSearch').focus();
+};
+$('#aChain').addEventListener('change', () => {
+  alphaChain = $('#aChain').value;
+  applyAlphaFilter(true);
+});
+$('#btnAlphaRefresh').onclick = () => loadAlpha();
+// 分页用事件委托：页码按钮是动态渲染的
+$('#aPager').addEventListener('click', e => {
+  const b = e.target.closest('button[data-p]');
+  if (!b || b.disabled) return;
+  const p = Number(b.dataset.p);
+  const pages = Math.max(1, Math.ceil(alphaRows.length / ALPHA_PAGE));
+  if (!Number.isFinite(p) || p < 1 || p > pages) return;
+  alphaPage = p;
+  renderAlpha();
+  document.querySelector('#view-alpha .panel:last-of-type')
+    ?.scrollIntoView({behavior: 'smooth', block: 'start'});
+});
+
 detectWrite().then(() => {
   const h = location.hash;
   if (h === '#monitor') setActiveView('monitor');
+  else if (h === '#alpha') setActiveView('alpha');
   else if (h === '#stable'){ setActiveView('radar'); setSubView('stable'); }
   else load();
 });

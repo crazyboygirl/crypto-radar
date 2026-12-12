@@ -499,6 +499,21 @@ class Handler(BaseHTTPRequestHandler):
                 status, body = watch_api_error(e)
                 self._json(body, status)
             return
+        if p == "/api/alpha":
+            try:
+                import alphaairdrop
+                kw = (q.get("q") or [""])[0]
+                chain = (q.get("chain") or [""])[0].strip()
+                rows = alphaairdrop.list_rows(q=kw, chain=chain)
+                self._json({"ok": True, "rows": rows, "count": len(rows),
+                            # 统计基于「本次筛选结果」，前端改筛选时能即时显示对应概览
+                            "summary": alphaairdrop.summary(rows),
+                            "chains": alphaairdrop.chains(),
+                            "db": alphaairdrop.db_label()})
+            except Exception as e:  # noqa: BLE001
+                status, body = watch_api_error(e)
+                self._json(body, status)
+            return
         if p == "/api/health":
             local = _is_local(self.client_address[0])
             self._json({
