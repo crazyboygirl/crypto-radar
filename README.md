@@ -70,7 +70,7 @@ crypto-bottom-radar/
 ├── coinglass_etf.py CoinGlass 网页 ETF 抓取（Chrome headless + CDP，无 key）
 ├── start.sh        一键启动
 ├── watchlist.py    币圈监控地址表读写（MySQL crypto_radar.monitor_addresses，pymysql 延迟导入）
-├── alphaairdrop.py 币安 Alpha 空投活动表读写（MySQL crypto_radar.alpha_airdrop，含 CSV 导入）
+├── alphaairdrop.py 币安 Alpha 空投表读写（MySQL crypto_radar.alpha_airdrop，含接口采集与 CSV 导入）
 ├── web/index.html  看板（原生 JS + Canvas，左侧导航：币圈雷达〔底部雷达/数字货币〕+ 币圈监控〔地址表 CRUD〕+ Alpha 历史〔空投期次〕）
 └── data/           radar.db、cache/、alpha_airdrop_contracts.csv（Alpha 空投清单快照）
 ```
@@ -222,7 +222,9 @@ Sorsa 成功时**只用 X、不混源**（阈值是按单一语料标的，混�
 | POST | `/api/watchlist` | 新增，JSON `{address, remark, tag, status, focused}`；409=地址重复，400=校验失败 |
 | PUT | `/api/watchlist/<id>` | 修改（同上字段，`tag` / `status` / `focused` 可省略＝不改该列）；404=不存在 |
 | DELETE | `/api/watchlist/<id>` | 删除；404=不存在 |
-| GET | `/api/alpha` | Alpha 空投全部期次（只读）。可选 `?q=关键词`（项目名/代币符号/合约地址/alphaId 模糊匹配）、`?chain=BSC`；返回 `rows` / `count` / `summary`（基于筛选结果）/ `chains`（下拉框用）/ `db` |
+| GET | `/api/alpha` | Alpha 空投全部期次（只读）。可选 `?q=关键词`（项目名/代币符号/合约地址/alphaId 模糊匹配）、`?chain=BSC`；返回 `rows` / `count` / `summary`（基于筛选结果）/ `chains`（下拉框用）/ `collect`（采集状态）/ `canWrite` / `db` |
+| GET | `/api/alpha/collect` | 采集进度（给页面轮询用，不重拉数据）：`{state:{state,page,pages,fetched,msg,result}}` |
+| POST | `/api/alpha/collect` | 触发采集（后台线程）：202=已开始，429=上一轮还没跑完，403=非本机 |
 
 `config.DB` 支持环境变量 `RADAR_DB` 覆盖，方便拿临时库做回归：
 
@@ -303,14 +305,15 @@ RADAR_DB=/tmp/test.db python3 radar.py collect
 ```bash
 POST https://www.binance.com/bapi/defi/v1/friendly/wallet-direct/buw/growth/query-alpha-airdrop
 Content-Type: application/json
-{"page":1,"rows":20}        # rows 上限 20；GET 会返回 000002 illegal parameter
+{"page":1,"rows":20}        # ⚠️ 每页固定返回 6 条，rows/pageSize/limit 传多大都没用；GET 会返回 000002 illegal parameter
 ```
 
-抓全量 64 页共 **383 条**活动，落到 `data/alpha_airdrop_contracts.csv`（UTF-8 BOM，Excel 直接开不乱码），
+抓全量共 **383 条 / 64 页**，落到 `data/alpha_airdrop_contracts.csv`（UTF-8 BOM，Excel 直接开不乱码），
 再由 `alphaairdrop.py` 灌进 MySQL 的 `crypto_radar.alpha_airdrop`。
 
 ```bash
-python3 alphaairdrop.py import   # 建表 + 全量导入（幂等，重复跑结果一致）
+python3 alphaairdrop.py collect  # 调接口拉最新数据 → 整表覆盖写库，并回写 CSV（页面【采集】按钮就是它）
+python3 alphaairdrop.py import   # 建表 + 用本地 CSV 全量导入（幂等，重复跑结果一致）
 python3 alphaairdrop.py drop     # 删表（改了表结构才用，会丢数据）
 ```
 
@@ -352,7 +355,7 @@ python3 alphaairdrop.py drop     # 删表（改了表结构才用，会丢数据
 
 ### 页面：左侧导航第三项「Alpha 历史」（`#alpha`）
 
-只读列表，383 期全量展示，`GET /api/alpha` 一次拉完（约 200 KB），前端在内存里筛选，输入零延迟。
+列表 + 一个采集按钮，383 期全量展示，`GET /api/alpha` 一次拉完（约 200 KB），前端在内存里筛选，输入零延迟。
 
 - **概览卡片**：总期数 / 项目数（按 alphaId 去重）/ EVM 合约数 / 时间跨度 + 一行链分布。数字取接口的
   `summary`（全量），**不随筛选跳动**——避免一边搜一边看统计闪烁。
@@ -361,10 +364,26 @@ python3 alphaairdrop.py drop     # 删表（改了表结构才用，会丢数据
   副标题显示「匹配 N 期 · 全表 M 期 · 查询「xxx」· 链 X」。
 - **分页**：每页 50 期，页码窗口是「当前页 ±1 + 首尾页」，中间用 `…`；翻页后平滑滚到表格顶部。
 - **列**：期号 / 项目 / 代币 / 链（主行链名、次行 chainId）/ 合约地址（**完整不截断**，等宽字体）/
-  门槛 / 扣分 / 每人 / 额度 / 领取开始 / 状态。`min-width:1046px` + 外层 `overflow-x:auto`，
-  1440 宽屏能完整放下，更窄就整体横向滚动。
+  门槛 / 扣分 / 每人 / 额度 / **领取开始** / **领取结束** / 状态。两个时间列都是「日期一行 + 时刻一行」，
+  两列并排也只占一列宽度。`min-width:986px` + 外层 `overflow-x:auto`，
+  1440 / 1366 宽屏都能完整放下，更窄就整体横向滚动。
 - **为什么本地筛而不走 SQL**：383 行一次拉完不到 200 KB，本地 `filter` 是微秒级；走接口每敲一个字要
   往返一次、还要防抖排队，体验反而差。接口的 `?q=` / `?chain=` 仍然保留，供脚本和将来数据量变大时用。
+
+### 页面上的【采集】按钮
+
+右上角「采集」走 `POST /api/alpha/collect` → 后台线程调 `alphaairdrop.collect()`：
+
+1. 先拉第 1 页拿 `pageInfo.total`，算出总页数；
+2. 剩余页用线程池 **6 并发**拉（接口每页固定 6 条，串行要 24 秒，并发后约 **3~6 秒**）；
+3. 一个事务内 `DELETE` + 批量 `INSERT` 整表替换 —— 接口本来就返回全量历史，而早期 19 条活动没有
+   `config_sequence`，唯一键命中不了，upsert 会越插越多；整表替换保证「库 == 接口快照」；
+4. 成功后回写 `data/alpha_airdrop_contracts.csv`（原子替换），让文件、库、接口三者一致；
+5. 返回 `added` / `changed` / `removed` 三个数字（对比采集前的旧快照算出）。
+
+页面每 1 秒轮询 `GET /api/alpha/collect`（独立端点，**不重拉 383 行数据**，页码和筛选都不会被冲掉），
+按钮上实时显示「采集中 12/64」，完成后 toast「采集完成：383 期 · 新增 2 期」并自动刷新列表。
+采集只允许本机发起（`canWrite=false` 时按钮置灰），且同一时刻只允许一轮（429）。
 
 ---
 
@@ -468,6 +487,11 @@ CoinGlass 网页比 Coinucation 早一个交易日。`server.main()`（`radar.py
   增改删仍然全部走二次确认（弹窗按「旧 → 新」对比重点状态）。
   **注意**：查询和重点筛选都在 SQL 侧完成，不要退化成前端过滤——前端只拿到 LIMIT 500 的窗口，
   在库里过滤才是准的。`status`/`focused` 在 `PUT` 里都是「不传＝不改」，别写成默认 0。
+- 2026-12-13 Alpha 历史页：① 表格补「领取结束」列（`claim_end`），两个时间列都改成
+  「日期一行 / 时刻一行」，12 列在 1440、1366 下均完整显示（`min-width` 986px，地址列限宽 236px）；
+  ② 右上角加【采集】按钮 → `POST /api/alpha/collect`，后台线程调接口、6 并发拉 64 页（约 3~6 秒），
+  事务内整表替换，完成后回写 CSV 并返回新增/变更/摘除条数；前端轮询 `GET /api/alpha/collect`
+  显示「采集中 12/64」，完成后 toast 并刷新。**接口每页固定 6 条**，`rows` 参数无效，串行要 24 秒。
 - 2026-12-13 新增导航【Alpha 历史】(`#alpha`)：只读展示 `alpha_airdrop` 全表 383 期。
   新增 `GET /api/alpha`（`alphaairdrop.list_rows/summary/chains`），前端一次拉全量、本地筛选、
   每页 50 期分页，概览卡片取全量统计。表格 11 列、`min-width:1046px`；

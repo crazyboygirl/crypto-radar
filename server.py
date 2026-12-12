@@ -36,6 +36,9 @@ LAST_STABLE = {"at": 0, "state": "idle", "msg": ""}
 STABLE_SCHED = {"enabled": False, "interval": config.STABLE_INTERVAL_SEC,
                 "next_at": 0, "last_at": 0, "runs": 0,
                 "watch": config.STABLE_WATCH_DEFAULT}
+ALPHA_LOCK = threading.Lock()
+ALPHA_COLLECT = {"at": 0, "state": "idle", "msg": "", "page": 0, "pages": 0,
+                 "fetched": 0, "result": None}
 CG_SYNC_LOCK = threading.Lock()
 CG_SYNC = {"enabled": False, "at": f"{config.COINGLASS_SYNC_HOUR:02d}:{config.COINGLASS_SYNC_MINUTE:02d}",
            "next_at": 0, "last_at": 0, "state": "idle", "msg": "",
@@ -85,6 +88,39 @@ def start_collect_async():
             LAST_COLLECT.update({"state": "error", "at": time.time(), "msg": str(e)[:200]})
         finally:
             COLLECT_LOCK.release()
+
+    threading.Thread(target=job, daemon=True).start()
+    return True, "已开始采集"
+
+
+def start_alpha_collect_async():
+    """币安 Alpha 空投数据采集：后台线程跑，页面轮询 GET /api/alpha/collect 看进度。
+
+    整轮约 3~6 秒（64 页并发拉取），但接口偶尔抽风会更久，所以不做同步等待。
+    """
+    if not ALPHA_LOCK.acquire(blocking=False):
+        return False, "上一轮采集还没跑完"
+    ALPHA_COLLECT.update({"state": "running", "msg": "正在从币安拉取…",
+                          "page": 0, "pages": 0, "fetched": 0, "result": None})
+
+    def on_page(p):
+        ALPHA_COLLECT.update({"page": p.get("page") or 0,
+                              "pages": p.get("pages") or 0,
+                              "fetched": p.get("fetched") or 0})
+
+    def job():
+        try:
+            import alphaairdrop
+            r = alphaairdrop.collect(on_page=on_page)
+            ALPHA_COLLECT.update({
+                "state": "ok", "at": time.time(), "result": r,
+                "msg": f"采集 {r['rows']} 期 · 新增 {r['added']} 期 · 变更 {r['changed']} 期",
+            })
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            ALPHA_COLLECT.update({"state": "error", "at": time.time(), "msg": str(e)[:200]})
+        finally:
+            ALPHA_LOCK.release()
 
     threading.Thread(target=job, daemon=True).start()
     return True, "已开始采集"
@@ -509,10 +545,16 @@ class Handler(BaseHTTPRequestHandler):
                             # 统计基于「本次筛选结果」，前端改筛选时能即时显示对应概览
                             "summary": alphaairdrop.summary(rows),
                             "chains": alphaairdrop.chains(),
+                            "collect": ALPHA_COLLECT,
+                            "canWrite": _is_local(self.client_address[0]) or bool(config.REMOTE_WRITE),
                             "db": alphaairdrop.db_label()})
             except Exception as e:  # noqa: BLE001
                 status, body = watch_api_error(e)
                 self._json(body, status)
+            return
+        if p == "/api/alpha/collect":
+            # 采集进度轮询用：独立端点，避免每次查进度都把 383 行数据重拉一遍
+            self._json({"ok": True, "state": ALPHA_COLLECT})
             return
         if p == "/api/health":
             local = _is_local(self.client_address[0])
@@ -551,6 +593,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             ok, msg = start_stable_async()
             self._json({"ok": ok, "msg": msg, "state": LAST_STABLE}, 202 if ok else 429)
+            return
+        if u.path == "/api/alpha/collect":
+            if not self._can_write():
+                self._json({"ok": False, "msg": "采集只允许在运行服务的本机发起"}, 403)
+                return
+            ok, msg = start_alpha_collect_async()
+            self._json({"ok": ok, "msg": msg, "state": ALPHA_COLLECT}, 202 if ok else 429)
             return
         if u.path == "/api/stable/watch":
             if not (_is_local(self.client_address[0]) or config.REMOTE_WRITE):

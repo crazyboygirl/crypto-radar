@@ -248,14 +248,18 @@ button.sm{padding:4px 10px;font-size:11.5px;border-radius:6px}
 .astat .d{font-size:10.5px;color:var(--dim);margin-top:2px;white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis}
 
-.atable{min-width:1046px}
+.atable{min-width:986px}
 .atable .seq{color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap;width:52px}
-.atable .nm{font-weight:500;max-width:148px;word-break:break-word}
+.atable .nm{font-weight:500;max-width:136px;word-break:break-word}
 .atable .sym{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;
   color:var(--gold);font-weight:500;white-space:nowrap}
 .atable .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .atable .addr{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;
-  color:var(--muted);word-break:break-all;line-height:1.5;min-width:286px}
+  color:var(--muted);word-break:break-all;line-height:1.5;min-width:230px;max-width:236px}
+/* 领取开始/结束：日期一行、时刻一行，两列并排也放得下完整时间 */
+.atable .when{white-space:nowrap;font-variant-numeric:tabular-nums;line-height:1.42}
+.atable .when b{display:block;font-weight:400;font-size:11px;color:var(--muted)}
+.atable .when i{display:block;font-style:normal;font-size:10.5px;color:var(--dim)}
 .atable .ch{white-space:nowrap}
 .atable .ch b{font-weight:500;font-size:11.5px}
 .atable .ch i{display:block;font-style:normal;font-size:10px;color:var(--dim)}
@@ -563,6 +567,8 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
       </div>
       <div class="page-actions">
         <span class="upd" id="alphaUpdated">—</span>
+        <button id="btnAlphaCollect" class="primary"
+                title="从币安 query-alpha-airdrop 接口拉取最新数据，整表覆盖写入数据库">采集</button>
         <button id="btnAlphaRefresh">刷新</button>
       </div>
     </div>
@@ -593,7 +599,7 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
               <th>期号</th><th>项目</th><th>代币</th><th>链</th><th>合约地址</th>
               <th style="text-align:right">门槛</th><th style="text-align:right">扣分</th>
               <th style="text-align:right">每人</th><th style="text-align:right">额度</th>
-              <th>领取开始</th><th>状态</th>
+              <th>领取开始</th><th>领取结束</th><th>状态</th>
             </tr>
           </thead>
           <tbody id="aBody"></tbody>
@@ -605,8 +611,9 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
 
     <footer>
       数据来自币安官方 <b>query-alpha-airdrop</b> 接口，存放在本机 MySQL 的 <b>crypto_radar.alpha_airdrop</b> 表。<br>
+      点右上角【<b>采集</b>】会重新拉接口全量快照并整表覆盖写库（约 3~6 秒），完成后自动刷新列表。<br>
       一期一行：同一项目发多期空投会占多行（<b>alphaId 是项目编号，不是期号</b>）；<b>合约地址是项目代币合约，不是空投发放方</b>。<br>
-      早期 19 条活动接口未返回项目名与合约地址，显示为「—」。本页只读。
+      早期 19 条活动接口未返回项目名与合约地址，显示为「—」。除采集外本页只读。
     </footer>
   </div><!-- /view-alpha -->
 
@@ -650,6 +657,8 @@ async function detectWrite(){
       btn.title = '采集只能在运行服务的本机发起';
       const b2 = $('#btnStable');
       if (b2){ b2.disabled = true; b2.title = '采集只能在运行服务的本机发起'; }
+      const ba = $('#btnAlphaCollect');
+      if (ba){ ba.disabled = true; ba.title = '采集只能由运行服务的本机发起'; }
       const sw = $('#swStableWatch');
       if (sw){ sw.disabled = true; sw.title = '切换只能在运行服务的本机发起'; }
     }
@@ -1478,6 +1487,10 @@ let alphaLoading = false;
 let alphaPending = false;
 let alphaTimer = null;
 let alphaSummary = null;        // 全量概览（不随筛选变，避免数字来回跳）
+let alphaCanWrite = true;       // 采集只能在本机发起，非本机进来按钮置灰
+let alphaCollecting = false;    // 采集进行中（按钮转圈 + 轮询进度）
+let alphaPollTimer = null;
+let alphaPollFails = 0;
 
 // 数字格式化：null → —，其余按需求补小数位
 function fmtA(v, d = 0){
@@ -1487,6 +1500,14 @@ function fmtA(v, d = 0){
   return n.toLocaleString('zh-CN', {minimumFractionDigits: 0, maximumFractionDigits: d});
 }
 const alphaStatusText = s => ({ended: '已结束', active: '进行中', upcoming: '未开始'}[s] || s || '—');
+// 时间列：日期一行、时刻一行，两列并排也只占一列宽
+function whenCell(s){
+  if (!s) return '<span style="color:var(--dim)">—</span>';
+  const parts = String(s).split(' ');
+  const d = parts[0] || s;
+  const t = parts[1] ? parts[1].slice(0, 8) : '';
+  return `<b>${esc(d)}</b>${t ? `<i>${esc(t)}</i>` : ''}`;
+}
 function alphaStatusBadge(s){
   if (s === 'ended') return '<span class="st off">已结束</span>';
   if (s === 'active') return '<span class="st on">进行中</span>';
@@ -1568,7 +1589,8 @@ function renderAlpha(){
       <td class="num">${fmtA(r.deduct, 2)}</td>
       <td class="num">${fmtA(r.amount, 4)}</td>
       <td class="num">${r.quota != null ? fmtA(r.quota) : '—'}</td>
-      <td class="time">${r.claimStart || '—'}</td>
+      <td class="when">${whenCell(r.claimStart)}</td>
+      <td class="when">${whenCell(r.claimEnd)}</td>
       <td>${alphaStatusBadge(r.status)}</td>
     </tr>`).join('');
   }
@@ -1618,6 +1640,11 @@ async function loadAlpha(){
     fillChainSelect(d.chains || []);
     renderAlphaStats();
     applyAlphaFilter(true);
+    // 采集状态：别的标签页正在采集、或上一次还没结束时，按钮跟着变，并接上轮询
+    alphaCanWrite = d.canWrite !== false;
+    const wasPolling = alphaCollecting;
+    setAlphaCollectUI(d.collect);
+    if (!wasPolling && d.collect && d.collect.state === 'running') pollAlphaCollect();
   }catch(e){
     alphaAll = []; alphaRows = []; alphaSummary = null;
     renderAlphaStats();
@@ -1628,6 +1655,81 @@ async function loadAlpha(){
     alphaLoading = false;
     if (alphaPending){ alphaPending = false; loadAlpha(); }
   }
+}
+
+/* ---------- Alpha 采集（点按钮去币安拉最新数据写库）---------- */
+function setAlphaCollectUI(st){
+  const b = $('#btnAlphaCollect');
+  if (!b) return;
+  if (st && st.state === 'running'){
+    alphaCollecting = true;
+    b.disabled = true;
+    b.textContent = st.pages ? `采集中 ${st.page || 0}/${st.pages}` : '采集中…';
+  } else {
+    alphaCollecting = false;
+    b.disabled = alphaCanWrite === false;
+    b.textContent = '采集';
+    b.title = alphaCanWrite === false
+      ? '采集只允许在运行服务的本机发起'
+      : '从币安 query-alpha-airdrop 接口拉取最新数据，整表覆盖写入数据库';
+  }
+}
+
+async function startAlphaCollect(){
+  if (alphaCollecting) return;
+  alphaCollecting = true;
+  alphaPollFails = 0;
+  const b = $('#btnAlphaCollect');
+  b.disabled = true;
+  b.textContent = '采集中…';
+  try{
+    const r = await fetch('/api/alpha/collect', {method: 'POST'});
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.msg || ('HTTP ' + r.status));
+    pollAlphaCollect();
+  }catch(e){
+    alphaCollecting = false;
+    setAlphaCollectUI(null);
+    toast('采集失败：' + e.message);
+  }
+}
+
+// 轮询进度（走独立端点，不重复拉 383 行数据，页码/筛选都不会被冲掉）
+function pollAlphaCollect(){
+  clearTimeout(alphaPollTimer);
+  alphaPollTimer = setTimeout(async () => {
+    let st = null;
+    try{
+      const r = await fetch('/api/alpha/collect', {cache: 'no-store'});
+      const d = await r.json();
+      st = d.state || {};
+      alphaPollFails = 0;
+    }catch(e){
+      alphaPollFails += 1;
+      if (alphaPollFails <= 5){ pollAlphaCollect(); return; }   // 网络抖一下别急着判死
+      alphaCollecting = false;
+      setAlphaCollectUI(null);
+      toast('采集状态查询失败：' + e.message);
+      return;
+    }
+    if (st.state === 'running'){
+      setAlphaCollectUI(st);
+      pollAlphaCollect();
+      return;
+    }
+    setAlphaCollectUI(st);
+    if (st.state === 'ok'){
+      const res = st.result || {};
+      let m = `采集完成：${res.rows || 0} 期`;
+      if (res.added) m += ` · 新增 ${res.added} 期`;
+      if (res.changed) m += ` · 变更 ${res.changed} 期`;
+      if (res.csvNote) m += `（${res.csvNote}）`;
+      toast(m);
+      loadAlpha();
+    } else if (st.state === 'error'){
+      toast('采集失败：' + (st.msg || '未知错误'));
+    }
+  }, 1000);
 }
 
 function scheduleAlphaFilter(){
@@ -1663,6 +1765,7 @@ $('#aChain').addEventListener('change', () => {
   applyAlphaFilter(true);
 });
 $('#btnAlphaRefresh').onclick = () => loadAlpha();
+$('#btnAlphaCollect').onclick = () => startAlphaCollect();
 // 分页用事件委托：页码按钮是动态渲染的
 $('#aPager').addEventListener('click', e => {
   const b = e.target.closest('button[data-p]');
