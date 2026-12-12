@@ -370,10 +370,12 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
   .brand{padding:0}
   .nav{flex-direction:row;margin-top:0;flex:1;overflow-x:auto;overflow-y:hidden;
     overscroll-behavior-x:contain;gap:6px}
-  /* 手机上加一道最硬的保险：明确告诉浏览器这条路只许横向平移、别拿纵向手势，
-     于是竖滑不用等方向判定（那 100ms 左右的犹豫就是「竖滑不灵敏」的本体）。
-     pinch-zoom 留着，双指缩放不废。 */
-  .wtable-wrap,.nav{touch-action:pan-x pinch-zoom}
+  /* 注意：这里必须是 manipulation（= pan-x pan-y pinch-zoom），不能写成 pan-x pinch-zoom。
+     只写 pan-x 等于明确禁止竖向平移，手指在表格上竖滑时浏览器既不滚容器、也不交给页面，
+     表现就是「竖向完全滑不动」。保留双向后：横滑由容器自己吃，
+     竖滑因为容器 overflow-y:hidden 无可滚距离，会立刻沿滚动链交给页面。
+     顺带省掉双击缩放那 300ms 延迟。 */
+  .wtable-wrap,.nav{touch-action:manipulation}
   .nav-item{display:flex;align-items:center;gap:6px;padding:7px 11px;white-space:nowrap}
   .nav-item .ni-ico{font-size:12px}
   .nav-item .ni-t{font-size:13px}

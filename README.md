@@ -77,8 +77,10 @@ IP 变了一般是路由器重新分配了地址，重开服务看新打印的�
      下一笔竖向手势要先被这层判方向，表现就是"竖滑要缓一下"；iOS 13+ / Android 本来就默认惯性滚动；
   ② `overflow-y:hidden`：只写 `overflow-x` 时另一方向计算值是 `auto`，容器变成双向滚动容器，
      纵滑手势会被它先吃一口；
-  ③ 手机上 `touch-action:pan-x pinch-zoom`：直接声明"这里只做横向平移"，浏览器不再为纵滑犹豫
-     （保留了双指缩放，双击缩放被让渡给按钮上的 `manipulation`）。
+  ③ 手机上 `touch-action:manipulation`（= `pan-x pan-y pinch-zoom`）：两个方向都放行，由浏览器按
+     首帧主轴判定——横滑归容器、竖滑因为容器 `overflow-y:hidden` 无可滚距离而立刻沿滚动链交给页面。
+     **绝对不能写成 `pan-x pinch-zoom`**：`pan-x` 是"禁止竖向平移"，浏览器会连滚动链一起断掉，
+     手指在表格上一竖滑就完全没反应（表格几乎铺满整屏，感觉就是"整页滑不动"）。
   另外固定列右缘**不要放扩散阴影和半透明渐变伪元素**：50 行 × 每次横滑都要重绘一遍，
   手机上就是"滑一下卡一下"。分界只留 1px 实线。
 - **概览卡片**：`.astats` 在手机上固定两列（2×2 + 链分布整行）。
@@ -90,6 +92,11 @@ IP 变了一般是路由器重新分配了地址，重开服务看新打印的�
 起一个同源的 `web/_probe390.html`，里面放一个 `width:390px` 的 iframe 指向 `/#alpha`，等 2.5s 后在同源 iframe 里
 遍历所有 `button/input/select/.nav-item`，用 `elementFromPoint` 比对中心点命中谁 —— 能查出浮层遮挡（BLOCKED）、
 `disabled` 状态、`scrollWidth > clientWidth` 的横向溢出，还能真的 `.click()` 一遍验证事件是否绑上。临时文件用完即删。
+
+**手势类问题不能用 CDP 合成触摸下结论**：`Input.dispatchTouchEvent` 直接把滚动指令喂给合成器，
+**绕过 `touch-action` 的手势仲裁**——把 `touch-action` 设成 `pan-x`（竖向本该被锁死）实测竖滑照样滚 500px。
+所以上一版「本地测过三步都正常、上手机却整页滑不动」就是这么漏掉的：
+合成触摸只能验「布局/尺寸/横向位移」，`touch-action`、`overscroll-behavior` 这类仲裁规则必须真机确认。
 
 ---
 
@@ -579,12 +586,21 @@ CoinGlass 网页比 Coinucation 早一个交易日。`server.main()`（`radar.py
   增改删仍然全部走二次确认（弹窗按「旧 → 新」对比重点状态）。
   **注意**：查询和重点筛选都在 SQL 侧完成，不要退化成前端过滤——前端只拿到 LIMIT 500 的窗口，
   在库里过滤才是准的。`status`/`focused` 在 `PUT` 里都是「不传＝不改」，别写成默认 0。
+- 2026-12-13 修「竖向完全滑不动」（上一版引入的回归）：为了消掉竖滑那 100ms 方向判定，手机端写成了
+  `touch-action:pan-x pinch-zoom`——`pan-x` 是"禁止竖向平移"，浏览器连滚动链一起断掉，
+  而表格高达 2834px、几乎铺满整屏，手指落在哪都在容器内，体感就成了整页滑不动。
+  改回 `manipulation`（= pan-x pan-y pinch-zoom），双向放行、由首帧主轴决定归属。
+  390 视口复测七项：竖滑↑ 555→1128 / 竖滑↓ 1128→64 / 横滑 scrollLeft 0→375（scrollY 不动）/ 
+  横滑后竖滑 555→1088 / 横滑回 −375 / 再竖滑 555→1067 / 慢速竖滑（6 步 ×40ms）555→840。
+  **教训**：CDP `Input.dispatchTouchEvent` 绕过 `touch-action` 仲裁——把值设成 `pan-x pinch-zoom`，
+  同样手势实测照样滚 500px，所以上一版"本地三步都正常"是假阳性。这类仲裁规则只能真机确认。
 - 2026-12-13 修「横滑之后再竖滑不灵敏」：根因是横向滚动容器的三道拦截 ——
   ① `-webkit-overflow-scrolling:touch` 让 iOS 把它变成独立滚动层，横滑后竖滑要先被它判一次方向；
   ② 只写 `overflow-x:auto` 时 `overflow-y` 计算成 `auto`，容器成了双向滚动容器，纵滑手势被先吃一口；
   ③ 手机上没声明 `touch-action`，浏览器每次都要做手势方向判定（约 100ms 的犹豫）。
   现在 `.wtable-wrap` / 手机 `.nav` 统一 `overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain`，
   手机再加 `touch-action:pan-x pinch-zoom`，`-webkit-overflow-scrolling` 直接删掉。
+  （此处的 `pan-x pinch-zoom` 是错的，导致竖向锁死，已由下一条改为 `manipulation`。）
   同时把固定列右缘的扩散阴影和 12px 渐变伪元素去掉——它们让横滑每帧重绘 50 行，
   这类重绘在手机上同样表现为"滑一下卡一下"，分界只留 1px 实线。
   CDP 合成触摸手势实测（390 视口）：横滑 296→474、随后竖滑 scrollY 1730→2053、再横滑 474→562，三步都正常。
