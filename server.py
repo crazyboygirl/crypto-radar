@@ -114,7 +114,8 @@ def start_alpha_collect_async():
             r = alphaairdrop.collect(on_page=on_page)
             ALPHA_COLLECT.update({
                 "state": "ok", "at": time.time(), "result": r,
-                "msg": f"采集 {r['rows']} 期 · 新增 {r['added']} 期 · 变更 {r['changed']} 期",
+                "msg": (f"采集 {r['periods']} 期 / {r['rows']} 行（{r['fetched']} 条配置，"
+                        f"盲盒按币拆行）· 新增 {r['added']} 期 · 变更 {r['changed']} 期"),
             })
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()

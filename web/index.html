@@ -251,6 +251,11 @@ button.sm{padding:4px 10px;font-size:11.5px;border-radius:6px}
 .atable{min-width:986px}
 .atable .seq{color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap;width:52px}
 .atable .nm{font-weight:500;max-width:136px;word-break:break-word}
+/* 盲盒标记：和数据里「（盲盒）」后缀呼应，做成小徽章省列宽 */
+.atable .boxbadge{display:inline-block;font-size:10px;line-height:1.5;padding:0 4px;
+  margin-left:2px;border-radius:3px;font-weight:400;vertical-align:1px;
+  color:var(--gold);background:rgba(212,160,60,.12);border:1px solid rgba(212,160,60,.32)}
+.atable tr.isbox .nm{max-width:150px}
 .atable .sym{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;
   color:var(--gold);font-weight:500;white-space:nowrap}
 .atable .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -582,7 +587,7 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
       <div class="sub" id="alphaSub">加载中…</div>
       <div class="wsearch">
         <input id="aSearch" class="winput" type="search"
-               placeholder="按项目名 / 代币符号 / 合约地址 / alphaId 查询"
+               placeholder="按项目名 / 代币 / 合约地址 / alphaId / 期号 查询"
                maxlength="128" autocomplete="off" spellcheck="false"
                title="输入即筛（260ms 防抖）；四列任一命中即返回；Esc 清空">
         <button id="btnAlphaSearch" class="primary">查询</button>
@@ -612,8 +617,9 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
     <footer>
       数据来自币安官方 <b>query-alpha-airdrop</b> 接口，存放在本机 MySQL 的 <b>crypto_radar.alpha_airdrop</b> 表。<br>
       点右上角【<b>采集</b>】会重新拉接口全量快照并整表覆盖写库（约 3~6 秒），完成后自动刷新列表。<br>
-      一期一行：同一项目发多期空投会占多行（<b>alphaId 是项目编号，不是期号</b>）；<b>合约地址是项目代币合约，不是空投发放方</b>。<br>
-      早期 19 条活动接口未返回项目名与合约地址，显示为「—」。除采集外本页只读。
+      普通空投一期一行；<b>盲盒（activityType=box）一期含多个币种，按币种拆成多行</b>，项目名后带「盲盒」标记。<br>
+      每人数量为 level0 基础档，鼠标悬停可看 level0/level1/level2 三档明细；总额度是该币种各档配额合计。<br>
+      <b>alphaId 是项目编号不是期号</b>；<b>合约地址是项目代币合约，不是空投发放方</b>。除采集外本页只读。
     </footer>
   </div><!-- /view-alpha -->
 
@@ -1514,6 +1520,30 @@ function alphaStatusBadge(s){
   return `<span class="st off">${esc(s || '—')}</span>`;
 }
 
+function alphaNameCell(r, q){
+  // 盲盒行在库里叫「ELSA（盲盒）」，展示时把后缀拆成徽章，搜索仍按完整名字命中
+  let n = r.name || '';
+  let badge = '';
+  if (r.isBox && n.endsWith('（盲盒）')){
+    n = n.slice(0, -4);
+    badge = ' <span class="boxbadge" title="盲盒活动：一期含多个币种，按币种拆行">盲盒</span>';
+  }
+  const txt = n ? hl(n, q) : '<span style="color:var(--dim)">—</span>';
+  return txt + badge;
+}
+
+// 每人数量：盲盒只显示 level0 基础档，悬停看三档明细
+function alphaAmountCell(r){
+  if (r.amount == null) return '—';
+  const t = r.tierAmounts;
+  let tip = '';
+  if (t){
+    tip = Object.entries(t)
+      .map(([k, v]) => `${k === 'default' ? '单档' : k}: ${fmtA(v, 4)}`).join(' · ');
+  }
+  return `<span${tip ? ` title="${esc(tip)}" style="border-bottom:1px dotted var(--line);cursor:help"` : ''}>${fmtA(r.amount, 4)}</span>`;
+}
+
 function renderAlphaStats(){
   const el = $('#alphaStats');
   if (!alphaSummary){ el.innerHTML = ''; return; }
@@ -1522,20 +1552,22 @@ function renderAlphaStats(){
   const span2 = (s.latest || '').slice(0, 7).replace('-', '/');
   const chainTxt = (s.byChain || []).map(([k, v]) => `${k} ${v}`).join(' · ');
   el.innerHTML = `
-    <div class="astat"><div class="k">总期数</div><div class="v">${fmtA(s.total)}<small>期</small></div>
-      <div class="d">${s.earliest ? esc(s.earliest.slice(0, 10)) : '—'} 起</div></div>
-    <div class="astat"><div class="k">项目数</div><div class="v">${fmtA(s.projects)}<small>个</small></div>
-      <div class="d">按 alphaId 去重</div></div>
+    <div class="astat"><div class="k">总期数</div><div class="v">${fmtA(s.periods)}<small>期</small></div>
+      <div class="d">最新期号 ${fmtA(s.latestSeq)}</div></div>
+    <div class="astat"><div class="k">记录行</div><div class="v">${fmtA(s.total)}<small>行</small></div>
+      <div class="d">${fmtA(s.boxPeriods)} 期盲盒 → ${fmtA(s.boxRows)} 行</div></div>
     <div class="astat"><div class="k">EVM 合约</div><div class="v">${fmtA(s.evm)}<small>条</small></div>
       <div class="d">可直接链上监控</div></div>
     <div class="astat"><div class="k">时间跨度</div><div class="v" style="font-size:15px">${esc(span)} → ${esc(span2)}</div>
       <div class="d">领取开始时间</div></div>
-    <div class="astat" style="grid-column:1/-1"><div class="k">链分布</div>
+    <div class="astat" style="grid-column:1/-1"><div class="k">链分布 · 项目 ${fmtA(s.projects)} 个</div>
       <div class="d" style="white-space:normal;margin-top:3px;font-size:11.5px;color:var(--muted)">${esc(chainTxt || '—')}</div></div>`;
 }
 
 function alphaSubText(){
-  let t = `匹配 ${alphaRows.length} 期 · 全表 ${alphaAll.length} 期`;
+  // 行 ≠ 期：盲盒一期拆多行，所以两个口径都报，免得把 408 行当成 408 期
+  const cnt = a => new Set(a.map(r => r.seq).filter(v => v != null)).size;
+  let t = `匹配 ${alphaRows.length} 行 / ${cnt(alphaRows)} 期 · 全表 ${cnt(alphaAll)} 期 / ${alphaAll.length} 行`;
   if (alphaQuery) t += ` · 查询「${alphaQuery}」`;
   if (alphaChain) t += ` · 链 ${alphaChain}`;
   return t;
@@ -1568,7 +1600,8 @@ function renderAlpha(){
   const start = (alphaPage - 1) * ALPHA_PAGE;
   const slice = alphaRows.slice(start, start + ALPHA_PAGE);
 
-  $('#alphaCount').textContent = total;
+  const periods = new Set(alphaRows.map(r => r.seq).filter(v => v != null)).size;
+  $('#alphaCount').textContent = `${periods} 期 / ${total} 行`;
   $('#alphaSub').textContent = alphaSubText();
 
   const body = $('#aBody');
@@ -1578,16 +1611,16 @@ function renderAlpha(){
     $('#aEmpty').textContent = alphaAll.length ? '没有匹配的活动，换个关键词试试' : '表里还没有数据';
   } else {
     $('#aEmpty').style.display = 'none';
-    body.innerHTML = slice.map(r => `<tr>
+    body.innerHTML = slice.map(r => `<tr${r.isBox ? ' class="isbox"' : ''}>
       <td class="seq">${r.seq != null ? r.seq : '—'}</td>
-      <td class="nm">${r.name ? hl(r.name, q) : '<span style="color:var(--dim)">—</span>'}</td>
+      <td class="nm">${alphaNameCell(r, q)}</td>
       <td class="sym">${r.symbol ? hl(r.symbol, q) : '<span style="color:var(--dim)">—</span>'}</td>
       <td class="ch"><b>${esc(r.chain || '—')}</b><i>${esc(r.chainId || '')}</i></td>
       <td class="addr">${r.address ? hl(r.address, q)
                         : '<span style="color:var(--dim)">接口未返回</span>'}</td>
       <td class="num">${fmtA(r.threshold, 2)}</td>
       <td class="num">${fmtA(r.deduct, 2)}</td>
-      <td class="num">${fmtA(r.amount, 4)}</td>
+      <td class="num">${alphaAmountCell(r)}</td>
       <td class="num">${r.quota != null ? fmtA(r.quota) : '—'}</td>
       <td class="when">${whenCell(r.claimStart)}</td>
       <td class="when">${whenCell(r.claimEnd)}</td>
@@ -1597,12 +1630,14 @@ function renderAlpha(){
   renderAlphaPager(total);
 }
 
-// 本地筛选：383 行在内存里过滤，输入零延迟，不用每敲一个字就打一次库
+// 本地筛选：408 行在内存里过滤，输入零延迟，不用每敲一个字就打一次库
 function applyAlphaFilter(resetPage){
   const q = alphaQuery.trim().toLowerCase();
+  const isSeq = /^\d+$/.test(q);       // 纯数字按期号精确匹配，避免只命中地址里的数字
   alphaRows = alphaAll.filter(r => {
     if (alphaChain && r.chain !== alphaChain) return false;
     if (!q) return true;
+    if (isSeq && String(r.seq ?? '') === q) return true;
     return (r.name || '').toLowerCase().includes(q)
         || (r.symbol || '').toLowerCase().includes(q)
         || (r.address || '').toLowerCase().includes(q)
@@ -1720,7 +1755,8 @@ function pollAlphaCollect(){
     setAlphaCollectUI(st);
     if (st.state === 'ok'){
       const res = st.result || {};
-      let m = `采集完成：${res.rows || 0} 期`;
+      let m = res.periods ? `采集完成：${res.periods} 期 / ${res.rows || 0} 行`
+                          : `采集完成：${res.rows || 0} 行`;
       if (res.added) m += ` · 新增 ${res.added} 期`;
       if (res.changed) m += ` · 变更 ${res.changed} 期`;
       if (res.csvNote) m += `（${res.csvNote}）`;

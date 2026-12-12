@@ -70,7 +70,7 @@ crypto-bottom-radar/
 ├── coinglass_etf.py CoinGlass 网页 ETF 抓取（Chrome headless + CDP，无 key）
 ├── start.sh        一键启动
 ├── watchlist.py    币圈监控地址表读写（MySQL crypto_radar.monitor_addresses，pymysql 延迟导入）
-├── alphaairdrop.py 币安 Alpha 空投表读写（MySQL crypto_radar.alpha_airdrop，含接口采集与 CSV 导入）
+├── alphaairdrop.py 币安 Alpha 空投表读写（MySQL crypto_radar.alpha_airdrop，含接口采集、盲盒按币拆行、CSV 导入）
 ├── web/index.html  看板（原生 JS + Canvas，左侧导航：币圈雷达〔底部雷达/数字货币〕+ 币圈监控〔地址表 CRUD〕+ Alpha 历史〔空投期次〕）
 └── data/           radar.db、cache/、alpha_airdrop_contracts.csv（Alpha 空投清单快照）
 ```
@@ -222,7 +222,7 @@ Sorsa 成功时**只用 X、不混源**（阈值是按单一语料标的，混�
 | POST | `/api/watchlist` | 新增，JSON `{address, remark, tag, status, focused}`；409=地址重复，400=校验失败 |
 | PUT | `/api/watchlist/<id>` | 修改（同上字段，`tag` / `status` / `focused` 可省略＝不改该列）；404=不存在 |
 | DELETE | `/api/watchlist/<id>` | 删除；404=不存在 |
-| GET | `/api/alpha` | Alpha 空投全部期次（只读）。可选 `?q=关键词`（项目名/代币符号/合约地址/alphaId 模糊匹配）、`?chain=BSC`；返回 `rows` / `count` / `summary`（基于筛选结果）/ `chains`（下拉框用）/ `collect`（采集状态）/ `canWrite` / `db` |
+| GET | `/api/alpha` | Alpha 空投全部活动（只读）。可选 `?q=关键词`（项目名/代币符号/合约地址/alphaId 模糊匹配，**纯数字按期号精确命中**）、`?chain=BSC`；返回 `rows` / `count` / `summary`（含 `total` 行数、`periods` 期数、`latestSeq` 最新期号、`boxPeriods` 盲盒期数、`boxRows` 盲盒行数）/ `chains` / `collect` / `canWrite` / `db` |
 | GET | `/api/alpha/collect` | 采集进度（给页面轮询用，不重拉数据）：`{state:{state,page,pages,fetched,msg,result}}` |
 | POST | `/api/alpha/collect` | 触发采集（后台线程）：202=已开始，429=上一轮还没跑完，403=非本机 |
 
@@ -319,55 +319,82 @@ python3 alphaairdrop.py drop     # 删表（改了表结构才用，会丢数据
 
 ### 表结构
 
-一期一行，19 列，每个字段都写了数据库备注（`SHOW FULL COLUMNS FROM alpha_airdrop` 可核对）：
+**普通空投一期一行，盲盒一币一行**，共 21 列，每个字段都写了数据库备注
+（`SHOW FULL COLUMNS FROM alpha_airdrop` 可核对）：
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `id` | BIGINT UNSIGNED | 主键自增 |
-| `config_sequence` | INT NULL | 币安活动期号，**唯一键**；越大越新，早期活动为空 |
-| `config_name` | VARCHAR(128) | 项目名（如 AriaAI） |
-| `token_symbol` | VARCHAR(32) | 代币符号（如 ARIA） |
+| `activity_type` | VARCHAR(16) | 活动类型：`airdrop`=普通空投（单币种），`box`=盲盒（一盒多币） |
+| `config_sequence` | INT NULL | 币安活动期号，**联合唯一键之一**；越大越新；盲盒取 `baseInfo.configSequence` |
+| `config_name` | VARCHAR(128) | 项目名（如 AriaAI）；盲盒行填「币种（盲盒）」，如 `ELSA（盲盒）` |
+| `token_symbol` | VARCHAR(32) | 代币符号（如 ARIA）；盲盒行填该奖励币种 |
 | `alpha_id` | VARCHAR(32) NULL | 币安项目编号（如 `ALPHA_332`） |
 | `chain` / `chain_id` | VARCHAR(16) | 链名 / 币安链标识（56=BSC，8453=Base，CT_50x=Sui…） |
-| `addr_type` | VARCHAR(8) | `EVM` / `非EVM` / `无地址` |
-| `contract_address` | VARCHAR(128) | 项目代币合约（**不是空投发放方**） |
+| `addr_type` | VARCHAR(8) | `EVM` / `非EVM` |
+| `contract_address` | VARCHAR(128) | 项目代币合约（**不是空投发放方**），**联合唯一键之二** |
 | `points_threshold` | DECIMAL(10,2) | 领取所需 Alpha 积分门槛 |
 | `deduct_points` | DECIMAL(10,2) | 领取扣除积分 |
-| `airdrop_amount` | DECIMAL(20,4) | 每人可得代币数量 |
-| `total_quota` | INT | 空投总额度（份数） |
+| `airdrop_amount` | DECIMAL(20,4) | 每人可得代币数量；盲盒取 level0 基础档 |
+| `total_quota` | INT | 空投总额度（份数）；盲盒取该币 `rewardQuantity`（各档配额合计） |
+| `tier_amounts` | JSON NULL | 档位明细（仅盲盒）：`{"level0":466,"level1":583,"level2":1666}` |
 | `claim_start` / `claim_end` | DATETIME | 领取窗口（北京时间） |
 | `status` | VARCHAR(16) | 活动状态（当前全部 ended） |
 | `project_type` | VARCHAR(32) | `circulating` / `initial` |
 | `imported_at` / `updated_at` | DATETIME | 入库 / 更新时间 |
 
-### 三个必须知道的坑
+唯一键是 `uk_seq_addr (config_sequence, contract_address)`，另有 `idx_activity_type` / `idx_alpha_id` /
+`idx_chain_id` / `idx_contract_address` / `idx_claim_start` 五个普通索引。
+
+### 四个必须知道的坑
 
 1. **`alpha_id` 不是期号，是项目编号**。同一个项目发多期空投时它不变——AriaAI 的 `ALPHA_332`
-   有 2025-08-21 和 2026-12-11 两期；SOON 的 `ALPHA_199` 发过 4 期。所以唯一键只能是
-   `config_sequence`，`alpha_id` 只建普通索引。
-2. **`contract_address` 也不能唯一**：同一项目的多期指向同一个代币合约（344 条 EVM 地址去重后只有 301 个）。
-3. **这些是项目代币合约，不是空投发放地址**。真正的空投由币安 Alpha 系统内部发放，链上由
+   有 2025-08-21 和 2026-12-11 两期；SOON 的 `ALPHA_199` 发过 4 期。所以它只建普通索引。
+2. **`contract_address` 不能单独唯一**：同一项目的多期指向同一个代币合约（388 条 EVM 地址去重后更少）。
+3. **`config_sequence` 也不能单独唯一**：盲盒一期含 2~3 个币种，按币拆行后同一期号会有多行
+   （`seq=399` → `ELSA`、`TAKE` 两行）。唯一键必须是 `(期号, 合约地址)` 联合键。
+4. **这些是项目代币合约，不是空投发放地址**。真正的空投由币安 Alpha 系统内部发放，链上由
    币安热钱包批量转账（`0x73D8bD54F7Cf5FAb43fE4Ef40A62D390644946Db` 那类）。想监控「要发空投」
    盯项目合约；想监控「已经发了」盯币安热钱包。
 
-早期 19 条活动没有 `config_sequence` / 项目名 / 合约地址，只有门槛和时间，这些列存 `NULL`
-——MySQL 唯一索引允许多个 `NULL`，不会互相顶掉。
+### 盲盒（`activityType="box"`）是怎么落的
+
+盲盒的奖励不在顶层：`contractAddress` / `tokenSymbol` / `alphaId` / `airdropAmount` 全是 `null`，
+真实内容全在 `boxConfigInfo` 里：
+
+- `baseInfo.configSequence` —— 真实期号（顶层 `configSequence` 也是 null）
+- `baseInfo.pointsThreshold` / `deductPoints` —— 门槛与扣分
+- `rewardGroupInfos[i]` —— **一个奖励组 = 一个币种**；组内 `unitInfos` 是 level0 / level1 / level2
+  三个档位（每档一个 unit，各带 `totalQuota`）；`rewardQuantity` 是该币三档配额合计
+- 早期盲盒只有一档，且 `level` 是空串，统一记为 `default`
+
+所以一条盲盒按「**一组一币一行**」展开：`config_name` 加「（盲盒）」后缀、`tier_amounts` 存三档数量、
+`airdrop_amount` 取 level0、`total_quota` 取 `rewardQuantity`。
+
+当前 383 条配置 = 364 条普通空投 + 19 条盲盒；19 条盲盒展开成 44 行，**表内共 408 行**。
 
 ### 页面：左侧导航第三项「Alpha 历史」（`#alpha`）
 
-列表 + 一个采集按钮，383 期全量展示，`GET /api/alpha` 一次拉完（约 200 KB），前端在内存里筛选，输入零延迟。
+列表 + 一个采集按钮，383 期 / 408 行全量展示，`GET /api/alpha` 一次拉完（约 210 KB），
+前端在内存里筛选，输入零延迟。
 
-- **概览卡片**：总期数 / 项目数（按 alphaId 去重）/ EVM 合约数 / 时间跨度 + 一行链分布。数字取接口的
-  `summary`（全量），**不随筛选跳动**——避免一边搜一边看统计闪烁。
-- **筛选**：一个搜索框（项目名 / 代币符号 / 合约地址 / alphaId 四列任一模糊命中，260ms 防抖，
-  回车立即筛，Esc 清空）+ 一个链下拉（选项来自 `chains()`，带条数）。两者 AND 叠加。
-  副标题显示「匹配 N 期 · 全表 M 期 · 查询「xxx」· 链 X」。
-- **分页**：每页 50 期，页码窗口是「当前页 ±1 + 首尾页」，中间用 `…`；翻页后平滑滚到表格顶部。
+- **概览卡片**：总期数（383，按期号 `config_sequence` 去重，**盲盒一期多币只算 1 期**）/ 记录行（408，含盲盒拆行）/
+  EVM 合约数 / 时间跨度 + 一行链分布（含项目数）。
+  数字取接口的 `summary`（全量），**不随筛选跳动**——避免一边搜一边看统计闪烁。
+  > **期 ≠ 行**：期号是币安全局配置序号，最新期号 **401**，但中间有 18 个号段不是空投活动（接口
+  > `pageInfo.total` 就是 383），所以「总期数 383 ≤ 最新期号 401 ≤ 记录行 408」是正常关系，
+  > 别把 408 行读成 408 期。
+- **筛选**：一个搜索框（项目名 / 代币符号 / 合约地址 / alphaId 任一模糊命中，纯数字还会按期号精确命中，
+  260ms 防抖，回车立即筛，Esc 清空）+ 一个链下拉（选项来自 `chains()`，带条数）。两者 AND 叠加。
+  副标题显示「匹配 N 行 / K 期 · 全表 M 期 / J 行 · 查询「xxx」· 链 X」，列表标题也带「K 期 / N 行」。
+- **分页**：每页 50 行，页码窗口是「当前页 ±1 + 首尾页」，中间用 `…`；翻页后平滑滚到表格顶部。
 - **列**：期号 / 项目 / 代币 / 链（主行链名、次行 chainId）/ 合约地址（**完整不截断**，等宽字体）/
   门槛 / 扣分 / 每人 / 额度 / **领取开始** / **领取结束** / 状态。两个时间列都是「日期一行 + 时刻一行」，
   两列并排也只占一列宽度。`min-width:986px` + 外层 `overflow-x:auto`，
   1440 / 1366 宽屏都能完整放下，更窄就整体横向滚动。
-- **为什么本地筛而不走 SQL**：383 行一次拉完不到 200 KB，本地 `filter` 是微秒级；走接口每敲一个字要
+- **盲盒标记**：库里的 `config_name` 是 `ELSA（盲盒）`，前端把后缀拆成金色小徽章显示，搜索仍按完整名字
+  命中（搜「盲盒」能一次捞出全部 44 行）。每人数量只显示 level0 基础档，鼠标悬停看三档明细。
+- **为什么本地筛而不走 SQL**：408 行一次拉完约 210 KB，本地 `filter` 是微秒级；走接口每敲一个字要
   往返一次、还要防抖排队，体验反而差。接口的 `?q=` / `?chain=` 仍然保留，供脚本和将来数据量变大时用。
 
 ### 页面上的【采集】按钮
@@ -376,13 +403,13 @@ python3 alphaairdrop.py drop     # 删表（改了表结构才用，会丢数据
 
 1. 先拉第 1 页拿 `pageInfo.total`，算出总页数；
 2. 剩余页用线程池 **6 并发**拉（接口每页固定 6 条，串行要 24 秒，并发后约 **3~6 秒**）；
-3. 一个事务内 `DELETE` + 批量 `INSERT` 整表替换 —— 接口本来就返回全量历史，而早期 19 条活动没有
-   `config_sequence`，唯一键命中不了，upsert 会越插越多；整表替换保证「库 == 接口快照」；
+3. 一个事务内 `DELETE` + 批量 `INSERT` 整表替换 —— 接口本来就返回全量历史，而盲盒展开后同一期号有
+   多行、upsert 的命中规则会变复杂；整表替换保证「库 == 接口快照」，点多少次结果都一样；
 4. 成功后回写 `data/alpha_airdrop_contracts.csv`（原子替换），让文件、库、接口三者一致；
-5. 返回 `added` / `changed` / `removed` 三个数字（对比采集前的旧快照算出）。
+5. 返回 `added` / `changed` / `removed` 三个数字（对比采集前的旧快照算出，按**期号**去重计数）。
 
-页面每 1 秒轮询 `GET /api/alpha/collect`（独立端点，**不重拉 383 行数据**，页码和筛选都不会被冲掉），
-按钮上实时显示「采集中 12/64」，完成后 toast「采集完成：383 期 · 新增 2 期」并自动刷新列表。
+页面每 1 秒轮询 `GET /api/alpha/collect`（独立端点，**不重拉 408 行数据**，页码和筛选都不会被冲掉），
+按钮上实时显示「采集中 12/64」，完成后 toast「采集完成：383 期 / 408 行 · 新增 2 期」并自动刷新列表。
 采集只允许本机发起（`canWrite=false` 时按钮置灰），且同一时刻只允许一轮（429）。
 
 ---
@@ -487,6 +514,25 @@ CoinGlass 网页比 Coinucation 早一个交易日。`server.main()`（`radar.py
   增改删仍然全部走二次确认（弹窗按「旧 → 新」对比重点状态）。
   **注意**：查询和重点筛选都在 SQL 侧完成，不要退化成前端过滤——前端只拿到 LIMIT 500 的窗口，
   在库里过滤才是准的。`status`/`focused` 在 `PUT` 里都是「不传＝不改」，别写成默认 0。
+- 2026-12-13 统计口径纠错「期 vs 行」：概览卡片原先把 `summary.total`（行数 408）当「总期数」显示，
+  而最新期号才 401 —— 行数比期号还大，一眼就假。现改为：`summary.periods` = `config_sequence`
+  去重后的期数（**盲盒一期多币只算 1 期**，383 = 364 普通 + 19 盲盒），`latestSeq` = 最新期号 401，
+  `boxPeriods` / `boxRows` = 19 / 44 单列。卡片改成「总期数 383 期 / 最新期号 401」「记录行 408 行 /
+  19 期盲盒 → 44 行」，列表标题和副标题都同时报「K 期 / N 行」，`collect()` 返回值也补 `periods` 与
+  `latestSeq`，采集完成的 toast 从「采集 408 行」变成「采集 383 期 / 408 行」。
+  **口径恒等式**：总期数 ≤ 最新期号 ≤ 记录行（383 ≤ 401 ≤ 408）；期号 1–401 里有 18 个号段
+  不是空投活动，接口 `pageInfo.total` 也是 383，所以 383 ≠ 401 是数据本身的样子，不是漏采。
+  改 `alphaairdrop.py` / `server.py` 需重启服务，前端刷新即可。
+- 2026-12-13 Alpha 盲盒支持：① 表新增 `activity_type`（`airdrop`/`box`）与 `tier_amounts`（JSON，仅盲盒），
+  `_ADD_COLUMNS` + `_migrate_indexes` 幂等补列改索引；② `activityType="box"` 的奖励藏在 `boxConfigInfo` 里
+  （顶层 `contractAddress`/`tokenSymbol`/`alphaId` 全 null），按「一组一币一行」展开，`config_name` 加
+  「（盲盒）」后缀，level0/1/2 三档数量进 `tier_amounts`；③ 唯一键从 `uk_config_sequence` 换成
+  `uk_seq_addr (config_sequence, contract_address)` —— 一期多币后单列唯一会把后一个币顶掉；
+  ④ 前端把「（盲盒）」后缀渲染成金色徽章（搜索仍按完整名字命中，搜「盲盒」出 44 行），
+  每人数量只显示 level0、悬停看三档；⑤ 搜索补「纯数字按期号精确命中」，避免搜 `399` 只命中地址里的数字。
+  **结果**：383 条配置 → 408 行（364 普通空投 + 44 盲盒行），无期号 / 无地址的行从 19 条降到 0 条。
+  **教训**：之前把 19 条「无地址」误判成「早期活动字段缺失」，实际是 `activityType="box"`
+  —— 采集时只读顶层字段，把盲盒里 4 个币种的合约地址全丢了。
 - 2026-12-13 Alpha 历史页：① 表格补「领取结束」列（`claim_end`），两个时间列都改成
   「日期一行 / 时刻一行」，12 列在 1440、1366 下均完整显示（`min-width` 986px，地址列限宽 236px）；
   ② 右上角加【采集】按钮 → `POST /api/alpha/collect`，后台线程调接口、6 并发拉 64 页（约 3~6 秒），
@@ -494,7 +540,7 @@ CoinGlass 网页比 Coinucation 早一个交易日。`server.main()`（`radar.py
   显示「采集中 12/64」，完成后 toast 并刷新。**接口每页固定 6 条**，`rows` 参数无效，串行要 24 秒。
 - 2026-12-13 新增导航【Alpha 历史】(`#alpha`)：只读展示 `alpha_airdrop` 全表 383 期。
   新增 `GET /api/alpha`（`alphaairdrop.list_rows/summary/chains`），前端一次拉全量、本地筛选、
-  每页 50 期分页，概览卡片取全量统计。表格 11 列、`min-width:1046px`；
+  每页 50 行分页，概览卡片取全量统计。表格 11 列、`min-width:1046px`；
   1440 宽屏下所有列完整可见（首版 `min-width:1150px` 把「状态」列挤出视口，改小后解决）。
   探针实测：搜 `aria` → 3 期、叠加 `Sui` → 0 期（空态正常）、只看 `Sui` → 20 期、
   翻第 2 页首期号 339，全部符合预期。

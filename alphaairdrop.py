@@ -11,16 +11,20 @@
    采集成功后会用最新数据回写那份 CSV，所以两条入口不会互相打脸。
 
 设计要点：
-- **一期一行**，不做项目聚合。同一个代币会发多期空投（344 条 EVM 地址去重后只有 301 个，
-  43 个地址重复出现），每期门槛/数量/时间都不同，必须各留一行。
-- **唯一键只能是 `config_sequence`（每期一个号，364 条非空且零重复）**。
+- **普通空投（airdrop）一期一行；盲盒（box）一币一行**。同一个代币会发多期空投，每期门槛/
+  数量/时间都不同，必须各留一行。
+- **唯一键是 `(config_sequence, contract_address)`**。
   ⚠️ 别拿 `alpha_id` 当唯一键：它是**项目编号不是期号**，同一个项目多期共用一个
   （如 AriaAI 的 `ALPHA_332` 有 2025-08-21 和 2026-12-11 两期；`ALPHA_199` 的 SOON 发了 4 期）。
-- **`contract_address` 同样不能唯一**：同一项目的多期指向同一个代币合约。
-- 早期 19 条活动没有 configSequence、没有项目名、没有合约地址，只有门槛与时间；
-  这些列存 NULL —— MySQL 唯一索引允许多个 NULL，不会互相顶掉。
+  ⚠️ 也不能只用 `config_sequence`：盲盒一期含 2~3 个币种，按币拆行后同一期号有多行，单列唯一会冲突。
+- **盲盒的奖励藏在 `boxConfigInfo` 里**：这类配置顶层 `contractAddress` / `tokenSymbol` / `alphaId`
+  全是 null，只有 `activityType="box"`；真实期号在 `boxConfigInfo.baseInfo.configSequence`。
+  `rewardGroupInfos[i]` 对应一个币种，组内 `unitInfos` 是 level0 / level1 / level2 三个档位
+  （每档一个 unit），早期盲盒只有一档且 `level` 为空串。
+  落库时「一组一币一行」：`tier_amounts` 存三档数量（JSON），`airdrop_amount` 取 level0，
+  `total_quota` 取该组 `rewardQuantity`（三档配额合计），`config_name` 加「（盲盒）」后缀。
 - **幂等**：`import_csv()` 默认 `replace=True`，先 DELETE 全表再灌，所以重复执行结果一致。
-  想改成增量 upsert 传 `replace=False`，走 `ON DUPLICATE KEY UPDATE`（只对 alpha_id 非空的行生效）。
+  想改成增量 upsert 传 `replace=False`，走 `ON DUPLICATE KEY UPDATE`（只对期号非空的行生效）。
 - 时间统一存**北京时间**（接口给的是毫秒时间戳，直接按本地时区转 DATETIME，不做时区换算）。
 """
 
@@ -62,26 +66,32 @@ class AlphaError(Exception):
 
 # 列顺序 = CSV 列顺序，导入时按位置对齐，避免 CSV 表头改动导致错位
 COLUMNS = [
+    "activity_type",
     "config_sequence", "config_name", "token_symbol", "alpha_id", "chain", "chain_id",
     "addr_type", "contract_address", "points_threshold", "deduct_points", "airdrop_amount",
-    "total_quota", "claim_start", "claim_end", "status", "project_type",
+    "total_quota", "tier_amounts", "claim_start", "claim_end", "status", "project_type",
 ]
+
+ACTIVITY_AIRDROP = "airdrop"
+ACTIVITY_BOX = "box"          # 盲盒：一条活动含多个币种，按「一个币种一行」展开
 
 _DDL = f"""
 CREATE TABLE IF NOT EXISTS {TABLE} (
   id                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键，自增',
-  config_sequence   INT             NULL     COMMENT '币安活动期号 configSequence（每期唯一，越大越新；早期活动为空）',
-  config_name       VARCHAR(128)    NOT NULL DEFAULT '' COMMENT '项目名（如 AriaAI；早期活动为空）',
-  token_symbol      VARCHAR(32)     NOT NULL DEFAULT '' COMMENT '代币符号（如 ARIA）',
-  alpha_id          VARCHAR(32)     NULL     COMMENT '币安 Alpha 项目编号（如 ALPHA_332；注意是项目级不是期级，同一项目多期相同；早期活动为空）',
+  activity_type     VARCHAR(16)     NOT NULL DEFAULT 'airdrop' COMMENT '活动类型：airdrop=普通空投（单币种），box=盲盒（一盒多币，按币种拆成多行）',
+  config_sequence   INT             NULL     COMMENT '币安活动期号 configSequence（越大越新；盲盒取 boxConfigInfo.baseInfo.configSequence）',
+  config_name       VARCHAR(128)    NOT NULL DEFAULT '' COMMENT '项目名（如 AriaAI）；盲盒行填「币种（盲盒）」，如 ELSA（盲盒）',
+  token_symbol      VARCHAR(32)     NOT NULL DEFAULT '' COMMENT '代币符号（如 ARIA）；盲盒行填该奖励币种',
+  alpha_id          VARCHAR(32)     NULL     COMMENT '币安 Alpha 项目编号（如 ALPHA_332；是项目级不是期级，同一项目多期相同；盲盒取该币的 alphaId）',
   chain             VARCHAR(16)     NOT NULL DEFAULT '' COMMENT '链名称（BSC/Base/Sui/Ethereum/Arbitrum/Linea/Sonic）',
   chain_id          VARCHAR(16)     NOT NULL DEFAULT '' COMMENT '币安链标识（56=BSC，8453=Base，1=Ethereum，42161=Arbitrum，59144=Linea，146=Sonic，CT_501/CT_784=Sui）',
-  addr_type         VARCHAR(8)      NOT NULL DEFAULT '' COMMENT '地址类型：EVM=0x+40位十六进制；非EVM=Sui 对象id(0x…::module::SYMBOL)；无地址=早期活动缺字段',
-  contract_address  VARCHAR(128)    NOT NULL DEFAULT '' COMMENT '项目代币合约地址（不是空投发放方地址；EVM 为 0x+40，Sui 为对象id，早期活动为空）',
+  addr_type         VARCHAR(8)      NOT NULL DEFAULT '' COMMENT '地址类型：EVM=0x+40位十六进制；非EVM=Sui 对象id(0x…::module::SYMBOL)；无地址=缺字段',
+  contract_address  VARCHAR(128)    NOT NULL DEFAULT '' COMMENT '项目代币合约地址（不是空投发放方地址；EVM 为 0x+40，Sui 为对象id）',
   points_threshold  DECIMAL(10,2)   NULL     COMMENT '领取所需 Alpha 积分门槛',
   deduct_points     DECIMAL(10,2)   NULL     COMMENT '领取时扣除的积分',
-  airdrop_amount    DECIMAL(20,4)   NULL     COMMENT '每人可获得代币数量',
-  total_quota       INT             NULL     COMMENT '空投总额度（份数）',
+  airdrop_amount    DECIMAL(20,4)   NULL     COMMENT '每人可获得代币数量（盲盒取 level0 基础档数量）',
+  total_quota       INT             NULL     COMMENT '空投总额度（份数）；盲盒取该币种 rewardQuantity（各档配额合计）',
+  tier_amounts      JSON            NULL     COMMENT '档位明细（仅盲盒）：各档位单份数量，如 {{"level0":466,"level1":583,"level2":1666}}；非盲盒为 NULL',
   claim_start       DATETIME        NULL     COMMENT '领取开始时间（北京时间，由接口毫秒时间戳转换）',
   claim_end         DATETIME        NULL     COMMENT '领取结束时间（北京时间）',
   status            VARCHAR(16)     NOT NULL DEFAULT '' COMMENT '活动状态（接口返回值，当前全部 ended）',
@@ -89,22 +99,67 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
   imported_at       DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '入库时间',
   updated_at        DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间（行内字段变化时自动刷新）',
   PRIMARY KEY (id),
-  UNIQUE KEY uk_config_sequence (config_sequence),
+  UNIQUE KEY uk_seq_addr (config_sequence, contract_address),
+  KEY idx_activity_type (activity_type),
   KEY idx_alpha_id (alpha_id),
   KEY idx_chain_id (chain_id),
   KEY idx_contract_address (contract_address),
   KEY idx_claim_start (claim_start)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
-  COMMENT='币安 Alpha 空投活动清单（来源 query-alpha-airdrop 接口，一期一行）'
+  COMMENT='币安 Alpha 空投活动清单（来源 query-alpha-airdrop 接口；普通空投一期一行，盲盒按币种拆行）'
 """
+
+# 老库补列：activity_type 与 tier_amounts 是 2026-12-13 加盲盒支持时新增的。
+# 新机器走上面的完整 DDL；老库靠这里逐列补齐，不手工跑 SQL。
+_ADD_COLUMNS = {
+    "activity_type": ("ALTER TABLE {t} ADD COLUMN activity_type VARCHAR(16) NOT NULL "
+                      "DEFAULT 'airdrop' COMMENT '活动类型：airdrop=普通空投（单币种），"
+                      "box=盲盒（一盒多币，按币种拆成多行）' AFTER id"),
+    "tier_amounts": ("ALTER TABLE {t} ADD COLUMN tier_amounts JSON NULL "
+                     "COMMENT '档位明细（仅盲盒）：各档位单份数量，如 "
+                     "{{\"level0\":466,\"level1\":583,\"level2\":1666}}；非盲盒为 NULL' "
+                     "AFTER total_quota"),
+}
 
 
 def _connect():
     return watchlist._connect()
 
 
+def _migrate_columns(cur):
+    """老库补缺失列（幂等：已存在就跳过）。"""
+    cur.execute("SELECT COLUMN_NAME AS n FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s", (DB_NAME, TABLE))
+    have = {r["n"] for r in cur.fetchall()}
+    for col, sql in _ADD_COLUMNS.items():
+        if col not in have:
+            cur.execute(sql.format(t=TABLE))
+
+
+def _migrate_indexes(cur):
+    """唯一键从 `uk_config_sequence` 迁到 `uk_seq_addr`。
+
+    盲盒按币种拆行后，同一个 config_sequence 会有 2~3 行（ELSA、TAKE…），
+    原来「期号唯一」的约束会把它们顶掉，必须改成 (期号, 合约地址) 联合唯一。
+    """
+    cur.execute("SELECT DISTINCT INDEX_NAME AS n FROM information_schema.STATISTICS "
+                "WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s AND INDEX_NAME IN "
+                "('uk_config_sequence','uk_seq_addr')", (DB_NAME, TABLE))
+    have = {r["n"] for r in cur.fetchall()}
+    if "uk_seq_addr" in have:
+        if "uk_config_sequence" in have:          # 两个都在：只删旧的，别重复建
+            cur.execute(f"ALTER TABLE {TABLE} DROP INDEX uk_config_sequence")
+        return
+    if "uk_config_sequence" in have:
+        cur.execute(f"ALTER TABLE {TABLE} DROP INDEX uk_config_sequence, "
+                    f"ADD UNIQUE KEY uk_seq_addr (config_sequence, contract_address)")
+    else:
+        cur.execute(f"ALTER TABLE {TABLE} ADD UNIQUE KEY uk_seq_addr "
+                    f"(config_sequence, contract_address)")
+
+
 def ensure_schema():
-    """建表（已存在则跳过）。返回表是否本次新建。"""
+    """建表 + 补列 + 迁移唯一键（全部幂等）。返回表是否本次新建。"""
     conn = _connect()
     try:
         with conn.cursor() as cur:
@@ -112,6 +167,9 @@ def ensure_schema():
                         "WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s", (DB_NAME, TABLE))
             existed = cur.fetchone()["n"] > 0
             cur.execute(_DDL)
+            if existed:                            # 老表才需要补列 / 改索引
+                _migrate_columns(cur)
+                _migrate_indexes(cur)
             return not existed
     finally:
         conn.close()
@@ -166,6 +224,20 @@ def _dt(v):
     raise ValueError(f"无法识别的时间格式：{v!r}")
 
 
+def _json_col(v):
+    """JSON 列：空串 → None；已转好的 dict → json 串；非法 JSON 原样存（让 MySQL 报错）。"""
+    if isinstance(v, dict):
+        return json.dumps(v, ensure_ascii=False) if v else None
+    s = (v or "").strip()
+    if not s:
+        return None
+    try:
+        obj = json.loads(s)
+    except ValueError:
+        return s
+    return json.dumps(obj, ensure_ascii=False) if obj else None
+
+
 def load_csv(path=None):
     """读 CSV，返回按 COLUMNS 顺序的元组列表。"""
     path = Path(path or CSV_PATH)
@@ -175,6 +247,7 @@ def load_csv(path=None):
     with path.open("r", encoding="utf-8-sig", newline="") as f:
         for r in csv.DictReader(f):
             rows.append((
+                _str(r.get("activityType"), 16) or ACTIVITY_AIRDROP,
                 _int(r.get("configSequence")),
                 _str(r.get("configName"), 128),
                 _str(r.get("tokenSymbol"), 32),
@@ -187,6 +260,7 @@ def load_csv(path=None):
                 _num(r.get("deductPoints")),
                 _num(r.get("airdropAmount")),
                 _int(r.get("totalQuota")),
+                _json_col(r.get("tierAmounts")),
                 _dt(r.get("claimStart")),
                 _dt(r.get("claimEnd")),
                 _str(r.get("status"), 16),
@@ -235,31 +309,114 @@ def address_kind(addr):
     return "EVM" if _EVM_RE.fullmatch(a) else "非EVM"
 
 
-def api_config_to_row(c):
-    """接口单条配置 → 与 COLUMNS 对齐的元组。
+def _level_key(level):
+    """档位名：接口给 level0/level1/level2；早期盲盒没有 level，归到 default。"""
+    return _api_s(level, 16) or "default"
 
-    空值一律 None：alpha_id 为 NULL 才能让唯一索引放过（多个空值不算冲突）。
+
+def _tier_amounts(units):
+    """盲盒一个奖励组内各档位的单份数量 → {"level0":466,"level1":583,"level2":1666}。"""
+    out = {}
+    for u in units:
+        for r in (u.get("rewardInfos") or []):
+            out[_level_key(r.get("level"))] = _api_num(r.get("rewardAmount"))
+    return out or None
+
+
+def _first_reward(units):
+    for u in units:
+        for r in (u.get("rewardInfos") or []):
+            return r
+    return None
+
+
+def _row_of(activity_type, seq, name, symbol, alpha_id, cid, addr,
+            threshold, deduct, amount, quota, tiers, start, end, status, project_type):
+    """按 COLUMNS 顺序拼一行（顺序必须与 COLUMNS 完全一致）。"""
+    return (
+        activity_type, seq, name, symbol, alpha_id,
+        chain_name(cid), cid, address_kind(addr), addr,
+        threshold, deduct, amount, quota,
+        json.dumps(tiers, ensure_ascii=False) if tiers else None,
+        start, end, status, project_type,
+    )
+
+
+def _expand_box(c):
+    """盲盒展开：`boxConfigInfo.rewardGroupInfos` 里一组 = 一个币种 = 一行。
+
+    为什么一组一行而不是一档一行：一档一个 unit（level0/1/2 各一个 unit），
+    按档拆会让同一个币重复出现三次；按组拆则一币一行，三档数量收进 `tier_amounts`。
     """
+    b = c.get("boxConfigInfo") or {}
+    bi = b.get("baseInfo") or {}
+    seq = _api_int(bi.get("configSequence")) or _api_int(c.get("configSequence"))
+    threshold = _api_num(bi.get("pointsThreshold"))
+    if threshold is None:
+        threshold = _api_num(c.get("pointsThreshold"))
+    deduct = _api_num(bi.get("deductPoints"))
+    if deduct is None:
+        deduct = _api_num(c.get("deductPoints"))
+    start = _ms_dt(bi.get("claimStartTime") or c.get("claimStartTime"))
+    end = _ms_dt(bi.get("claimEndTime") or c.get("claimEndTime"))
+    status = _api_s(c.get("status") or bi.get("status"), 16)
+
+    rows = []
+    for g in (b.get("rewardGroupInfos") or []):
+        units = g.get("unitInfos") or []
+        r0 = _first_reward(units)          # 取该组第一个奖励币作代表（一组只有一个币种）
+        if not r0:
+            continue
+        sym = _api_s(r0.get("rewardSymbol") or r0.get("tokenSymbol"), 32)
+        tiers = _tier_amounts(units)
+        amount = None
+        if tiers:
+            amount = tiers.get("level0")
+            if amount is None:              # 早期盲盒没有 level0，取唯一一档
+                amount = next(iter(tiers.values()))
+        rows.append(_row_of(
+            ACTIVITY_BOX, seq,
+            f"{sym}（盲盒）" if sym else "盲盒活动",
+            sym,
+            _api_s(r0.get("alphaId"), 32) or None,
+            _api_s(r0.get("binanceChainId"), 16),
+            _api_s(r0.get("contractAddress"), 128),
+            threshold, deduct, amount,
+            _api_int(g.get("rewardQuantity")),
+            tiers,
+            start, end, status,
+            _api_s(r0.get("projectType"), 32),
+        ))
+    return rows
+
+
+def api_config_to_rows(c):
+    """接口单条配置 → 若干行：普通空投 1 行，盲盒按币种展开成多行。"""
+    kind = (_api_s(c.get("activityType"), 16) or ACTIVITY_AIRDROP).lower()
+    if kind == ACTIVITY_BOX:
+        rows = _expand_box(c)
+        if rows:
+            return rows
+        kind = ACTIVITY_BOX      # boxConfigInfo 为空时仍按 box 落一行，至少不丢期号与时间
     addr = _api_s(c.get("contractAddress"), 128)
     cid = _api_s(c.get("binanceChainId"), 16)
-    return (
+    return [_row_of(
+        kind,
         _api_int(c.get("configSequence")),
         _api_s(c.get("configName"), 128),
         _api_s(c.get("tokenSymbol"), 32),
         _api_s(c.get("alphaId"), 32) or None,
-        chain_name(cid),
-        cid,
-        address_kind(addr),
-        addr,
+        cid, addr,
         _api_num(c.get("pointsThreshold")),
         _api_num(c.get("deductPoints")),
         _api_num(c.get("airdropAmount")),
         _api_int(c.get("totalQuota")),
+        None,
         _ms_dt(c.get("claimStartTime")),
         _ms_dt(c.get("claimEndTime")),
         _api_s(c.get("status"), 16),
         _api_s(c.get("projectType"), 32),
-    )
+    )]
 
 
 def _fetch_page(opener, page, timeout=25):
@@ -334,9 +491,10 @@ def fetch_all(timeout=25, workers=6, on_page=None):
     return out
 
 
-CSV_HEADER = ["configSequence", "configName", "tokenSymbol", "alphaId", "chain", "chainId",
-              "addrType", "contractAddress", "pointsThreshold", "deductPoints",
-              "airdropAmount", "totalQuota", "claimStart", "claimEnd", "status", "projectType"]
+CSV_HEADER = ["activityType", "configSequence", "configName", "tokenSymbol", "alphaId",
+              "chain", "chainId", "addrType", "contractAddress", "pointsThreshold",
+              "deductPoints", "airdropAmount", "totalQuota", "tierAmounts",
+              "claimStart", "claimEnd", "status", "projectType"]
 
 
 def _csv_cell(v):
@@ -344,7 +502,7 @@ def _csv_cell(v):
         return ""
     if isinstance(v, datetime.datetime):
         return v.strftime("%Y-%m-%d %H:%M:%S")
-    # 数值沿用 str(float)（245.0 而不是 245），和历史快照写法保持一致，避免无意义 diff
+    # 数值沿用 str(float)（245.0 而不是 245），与历史快照写法保持一致性
     return str(v)
 
 
@@ -365,9 +523,30 @@ def write_csv(rows, path=None):
 _COLLECT_LOCK = threading.Lock()
 
 
+def _norm_tiers(v):
+    """JSON 列归一化：pymysql 读回来可能是 str/bytes，统一成 sort_keys 的 json 串才好比对。"""
+    if v is None or v == "":
+        return None
+    if isinstance(v, bytes):
+        v = v.decode("utf-8", "replace")
+    if isinstance(v, str):
+        try:
+            return json.dumps(json.loads(v), ensure_ascii=False, sort_keys=True)
+        except ValueError:
+            return v
+    return json.dumps(v, ensure_ascii=False, sort_keys=True)
+
+
+def _sig_of(name, symbol, addr, threshold, deduct, amount, quota, tiers,
+            start, end, status, project_type):
+    return (name, symbol, addr, threshold, deduct, amount, quota,
+            _norm_tiers(tiers), start, end, status, project_type)
+
+
 def _sig(row):
-    """行指纹：比对两次采集之间「同一期哪几个字段变了」。"""
-    return (row[1], row[2], row[7]) + tuple(row[8:16])
+    """行指纹：比对两次采集之间「同一期同一币」哪几个字段变了。"""
+    return _sig_of(row[2], row[3], row[8], row[9], row[10], row[11], row[12],
+                   row[13], row[14], row[15], row[16], row[17])
 
 
 def collect(on_page=None, timeout=25, workers=6, update_csv=True):
@@ -386,19 +565,19 @@ def collect(on_page=None, timeout=25, workers=6, update_csv=True):
 
         rows, seen, dupes, newmap = [], set(), [], {}
         for c in cfgs:
-            row = api_config_to_row(c)
-            seq = row[0]
-            if seq is not None:
-                if seq in seen:          # 同一期重复出现时保留最先出现的那条
-                    dupes.append(seq)
-                    continue
-                seen.add(seq)
-                newmap[seq] = _sig(row)
-            rows.append(row)
+            for row in api_config_to_rows(c):      # 盲盒一条会出多行
+                key = (row[1], row[8])             # (期号, 合约地址) —— 与唯一键 uk_seq_addr 对齐
+                if key[0] is not None:
+                    if key in seen:                # 接口内重复出现时保留最先出现的那条
+                        dupes.append(key[0])
+                        continue
+                    seen.add(key)
+                    newmap[key] = _sig(row)
+                rows.append(row)
 
-        # 接口返回顺序并不是严格按 configSequence 倒序（中间夹着没期号的早期活动），
-        # 这里统一排序：期号大的在前、无期号的沉底 —— 和 CSV 历史快照、页面列表同一规则。
-        rows.sort(key=lambda r: (r[0] is None, -(r[0] or 0)))
+        # 接口返回顺序不是严格按 configSequence 倒序，这里统一排序：期号大的在前、
+        # 无期号的沉底；同一期（盲盒多币）内按合约地址排，保证多次采集顺序完全一致。
+        rows.sort(key=lambda r: (r[1] is None, -(r[1] or 0), r[8]))
 
         ensure_schema()
         insert = (f"INSERT INTO {TABLE} ({', '.join(COLUMNS)}) "
@@ -410,11 +589,12 @@ def collect(on_page=None, timeout=25, workers=6, update_csv=True):
                 # 采集前先记下旧快照，用来算「新增 / 变更 / 消失」
                 cur.execute(f"SELECT config_sequence, config_name, token_symbol, contract_address,"
                             f" points_threshold, deduct_points, airdrop_amount, total_quota,"
-                            f" claim_start, claim_end, status, project_type FROM {TABLE}")
-                old = {r["config_sequence"]: (
+                            f" tier_amounts, claim_start, claim_end, status, project_type"
+                            f" FROM {TABLE}")
+                old = {(r["config_sequence"], r["contract_address"] or ""): _sig_of(
                     r["config_name"], r["token_symbol"], r["contract_address"] or "",
                     r["points_threshold"], r["deduct_points"], r["airdrop_amount"],
-                    r["total_quota"], r["claim_start"], r["claim_end"],
+                    r["total_quota"], r["tier_amounts"], r["claim_start"], r["claim_end"],
                     r["status"], r["project_type"])
                     for r in cur.fetchall() if r["config_sequence"] is not None}
                 cur.execute(f"SELECT COUNT(*) AS n FROM {TABLE}")
@@ -437,9 +617,14 @@ def collect(on_page=None, timeout=25, workers=6, update_csv=True):
         finally:
             conn.close()
 
-        added = sorted((s for s in newmap if s not in old), reverse=True)
-        removed = sorted((s for s in old if s not in newmap), reverse=True)
-        changed = sorted((s for s, sig in newmap.items() if s in old and old[s] != sig), reverse=True)
+        # 统计口径按「期号」给人看（盲盒一期多行会重复，去重后才是期数）
+        def _seq_list(keys):
+            return sorted({k[0] for k in keys if k[0] is not None}, reverse=True)
+
+        added = _seq_list(k for k in newmap if k not in old)
+        removed = _seq_list(k for k in old if k not in newmap)
+        changed = _seq_list(k for k, sig in newmap.items() if k in old and old[k] != sig)
+        all_seqs = _seq_list(newmap)          # 期号降序：盲盒一期多行，这里已去重
 
         csv_note = ""
         if update_csv:
@@ -448,7 +633,9 @@ def collect(on_page=None, timeout=25, workers=6, update_csv=True):
             except Exception as e:  # noqa: BLE001
                 csv_note = f"CSV 回写失败：{e}"     # 只是存档，写不进去不影响库
 
-        return {"fetched": len(cfgs), "rows": len(rows), "before": before, "after": after,
+        return {"fetched": len(cfgs), "rows": len(rows), "periods": len(all_seqs),
+                "latestSeq": all_seqs[0] if all_seqs else 0,
+                "before": before, "after": after,
                 "added": len(added), "removed": len(removed), "changed": len(changed),
                 "addedSeqs": added[:10], "removedSeqs": removed[:10], "changedSeqs": changed[:10],
                 "dupes": sorted(set(dupes)), "csvNote": csv_note, "at": time.time()}
@@ -482,7 +669,7 @@ def import_csv(path=None, replace=True, batch=200):
                 sql = f"INSERT INTO {TABLE} ({cols}) VALUES ({ph})"
             else:
                 upd = ", ".join(f"{c}=VALUES({c})" for c in COLUMNS
-                                if c != "config_sequence")
+                                if c not in ("config_sequence", "contract_address"))
                 sql = (f"INSERT INTO {TABLE} ({cols}) VALUES ({ph}) "
                        f"ON DUPLICATE KEY UPDATE {upd}")
             for i in range(0, len(rows), batch):
@@ -505,13 +692,21 @@ def stats():
         with conn.cursor() as cur:
             cur.execute(f"SELECT COUNT(*) AS n FROM {TABLE}")
             total = cur.fetchone()["n"]
+            # 期数按期号去重：盲盒展开的多行只算 1 期
+            cur.execute(
+                f"SELECT COUNT(DISTINCT config_sequence) AS p, MAX(config_sequence) AS m,"
+                f" COUNT(DISTINCT CASE WHEN activity_type=%s THEN config_sequence END) AS b"
+                f" FROM {TABLE}", (ACTIVITY_BOX,))
+            pr = cur.fetchone()
             cur.execute(f"SELECT chain, COUNT(*) AS n FROM {TABLE} GROUP BY chain ORDER BY n DESC")
             by_chain = [(r["chain"] or "(空)", r["n"]) for r in cur.fetchall()]
             cur.execute(f"SELECT addr_type, COUNT(*) AS n FROM {TABLE} GROUP BY addr_type ORDER BY n DESC")
             by_type = [(r["addr_type"] or "(空)", r["n"]) for r in cur.fetchall()]
             cur.execute(f"SELECT MIN(claim_start) AS a, MAX(claim_start) AS b FROM {TABLE}")
             rng = cur.fetchone()
-        return {"total": total, "by_chain": by_chain, "by_addr_type": by_type,
+        return {"total": total, "periods": pr["p"] or 0, "latest_seq": pr["m"] or 0,
+                "box_periods": pr["b"] or 0,
+                "by_chain": by_chain, "by_addr_type": by_type,
                 "earliest": rng["a"], "latest": rng["b"]}
     finally:
         conn.close()
@@ -524,12 +719,29 @@ def db_label():
     return d
 
 
+def _tiers_out(v):
+    """JSON 列 → dict（pymysql 可能给 str/bytes，也可能已经解析好）。"""
+    if not v:
+        return None
+    if isinstance(v, (bytes, bytearray)):
+        v = v.decode("utf-8", "replace")
+    if isinstance(v, str):
+        try:
+            return json.loads(v)
+        except ValueError:
+            return None
+    return v
+
+
 def _row(r):
     """转成前端用的 camelCase，None 统一透出（前端渲染成 —）。"""
     def f(v):
         return float(v) if v is not None else None
     return {
         "id": int(r["id"]),
+        "activityType": r["activity_type"] or ACTIVITY_AIRDROP,
+        "isBox": (r["activity_type"] or "") == ACTIVITY_BOX,
+        "tierAmounts": _tiers_out(r["tier_amounts"]),
         "seq": r["config_sequence"],
         "name": r["config_name"] or "",
         "symbol": r["token_symbol"] or "",
@@ -560,9 +772,15 @@ def list_rows(q="", chain="", limit=2000):
     kw = watchlist.normalize_query(q)
     conds, args = [], []
     if kw:
+        # 纯数字额外按期号精确命中：盲盒按币拆行后，「查 399 这一期有哪几个币」是常见诉求，
+        # 而 399 只出现在地址/alphaId 里时会误命中一堆无关行（ALPHA_399 之类）。
+        seq_hit = " OR config_sequence = %s" if kw.isdigit() else ""
         conds.append("(config_name LIKE %s ESCAPE '!' OR token_symbol LIKE %s ESCAPE '!' "
-                     "OR contract_address LIKE %s ESCAPE '!' OR alpha_id LIKE %s ESCAPE '!')")
+                     "OR contract_address LIKE %s ESCAPE '!' OR alpha_id LIKE %s ESCAPE '!'"
+                     + seq_hit + ")")
         args += [watchlist._like(kw)] * 4
+        if kw.isdigit():
+            args.append(int(kw))
     if chain:
         conds.append("chain=%s")
         args.append(chain)
@@ -572,8 +790,10 @@ def list_rows(q="", chain="", limit=2000):
     try:
         with conn.cursor() as cur:
             cur.execute(_DDL)          # 幂等，表被删了也能自愈
+            _migrate_columns(cur)      # 老库缺 activity_type / tier_amounts 时先补上，否则 SELECT 报错
             cur.execute(
-                f"SELECT id, config_sequence, config_name, token_symbol, alpha_id, chain, chain_id,"
+                f"SELECT id, activity_type, tier_amounts, config_sequence, config_name,"
+                f" token_symbol, alpha_id, chain, chain_id,"
                 f" addr_type, contract_address, points_threshold, deduct_points, airdrop_amount,"
                 f" total_quota, claim_start, claim_end, status, project_type"
                 f" FROM {TABLE}{where}"
@@ -595,9 +815,20 @@ def summary(rows=None):
         by_chain[k] = by_chain.get(k, 0) + 1
     projects = {r["alphaId"] for r in rows if r["alphaId"]}
     evm = sum(1 for r in rows if r["addrType"] == "EVM")
+    # rows 是「行」不是「期」：盲盒会按币种拆成多行，所以单独给出去重后的期数。
+    # 期 = 一个 configSequence，盲盒无论展开几行都只算 1 期（跟币安「第 N 期」的
+    # 口径一致）；latestSeq 是期号上界，periods 恒 <= latestSeq，两者不能相加。
+    seqs = [r["seq"] for r in rows if r["seq"] is not None]
+    periods = len(set(seqs))
+    box_seqs = {r["seq"] for r in rows if r.get("isBox") and r["seq"] is not None}
+    box_rows = sum(1 for r in rows if r.get("isBox"))
     starts = [r["claimStart"] for r in rows if r["claimStart"]]
     return {
         "total": len(rows),
+        "periods": periods,
+        "latestSeq": max(seqs) if seqs else 0,
+        "boxRows": box_rows,
+        "boxPeriods": len(box_seqs),
         "projects": len(projects),
         "evm": evm,
         "byChain": sorted(by_chain.items(), key=lambda kv: -kv[1]),
@@ -632,7 +863,8 @@ if __name__ == "__main__":
         except AlphaError as e:
             print(f"采集失败：{e}")
             sys.exit(1)
-        print(f"\n接口 {r['fetched']} 条 → 入库 {r['rows']} 行（{r['before']} → {r['after']}）")
+        print(f"\n接口 {r['fetched']} 条配置 → {r['periods']} 期 / {r['rows']} 行"
+              f"（表内 {r['before']} → {r['after']} 行，最新期号 {r['latestSeq']}）")
         print(f"新增 {r['added']} 期 · 变更 {r['changed']} 期 · 消失 {r['removed']} 期")
         if r["addedSeqs"]:
             print("新增期号：", ", ".join(str(s) for s in r["addedSeqs"]))
@@ -647,7 +879,9 @@ if __name__ == "__main__":
         r = import_csv(path=sys.argv[2] if len(sys.argv) > 2 else None)
         print(f"CSV 解析 {r['parsed']} 行，导入后表内 {r['in_table']} 行")
     st = stats()
-    print(f"\n总行数：{st['total']}")
+    print(f"\n总行数：{st['total']} 行")
+    print(f"总期数：{st['periods']} 期（最新期号 {st['latest_seq']}，"
+          f"其中盲盒 {st['box_periods']} 期按 1 期计）")
     print(f"时间跨度：{st['earliest']} → {st['latest']}")
     print("按链：", ", ".join(f"{k}={v}" for k, v in st["by_chain"]))
     print("按地址类型：", ", ".join(f"{k}={v}" for k, v in st["by_addr_type"]))
