@@ -556,6 +556,38 @@ CoinGlass 网页比 Coinucation 早一个交易日。`server.main()`（`radar.py
 
 ---
 
+## 2026-12-13 改动纪要（移动端 + 采集 + 口径）
+
+这一轮集中处理「手机不能用 / 数字对不上 / 采集太慢」三类反馈。六个问题的现象、根因、处置、验证如下，
+逐条细节见「维护备注」，滚动相关的坑见「手机浏览器适配」。
+
+| # | 现象 | 根因 | 处置 | 验证 |
+|---|---|---|---|---|
+| 1 | 最新 401 期，总期数却写 408 | 408 是**行数**：19 期盲盒展开成 44 行，同一期号落多行 | `summary()` 拆双口径 `total`（行）/ `periods`（去重期号）/ `latestSeq`，概览卡片取 `periods` | 383 期 ≤ 401 最新 ≤ 408 行，三方对账 |
+| 2 | 手机上「采集」「添加」全点不动 | 服务端 `_is_local` 只认 `127.0.0.1`，手机是 `192.168.x.x`，写接口一律 403 | 权限三档 `_can_write()`：本机 ∪ 局域网（`TRUST_LAN`）∪ 公网（`REMOTE_WRITE`）；前端补红色只读横幅 + `window.onerror` 上报 | 手机 POST 403 → 200，`/api/health` 回 `can_write` |
+| 3 | 手机排版挤、按钮难点、聚焦后整页被放大 | 没有移动断点；输入框字号 <16px 触发 iOS 聚焦缩放 | `≤700px`：40px 触控目标、16px 输入、弹窗改底部抽屉、表格常驻横滑提示 | 390 视口 `elementFromPoint` 全量探针 |
+| 4 | 每轮采集都全量重刷 | 整表 `DELETE` + 重插 408 行，而接口每页只有 6 条 | `db_seqs()` + `fetch_new()` 增量扫到已知为止；`INSERT … ON DUPLICATE KEY UPDATE` 替代删表 | 库内 408 行不变，只拉新增页 |
+| 5 | 横滑之后竖滑不灵敏 | 三道拦截：`-webkit-overflow-scrolling` 独立滚动层、`overflow-y` 计算成 `auto`、缺 `touch-action`；外加每帧重绘的阴影渐变 | 三处同时改，见「手机浏览器适配」 | CDP 横滑 + 竖滑三步 |
+| 6 | 竖向完全滑不动（第 5 条的回归） | 修第 5 条时写成 `touch-action:pan-x pinch-zoom`，`pan-x` = 禁止竖向平移，浏览器连滚动链一起断掉 | 改回 `manipulation` | 七项手势实测 |
+
+**顺带砍掉的**：不再回写 `data/alpha_airdrop_contracts.csv`（增量后 CSV 只会越来越陈旧，真值以库为准）；
+Alpha 表格删掉「项目」列（项目名并进「代币」列，盲盒只挂徽章），固定列从三列收成两列。
+
+**三条方法论**——比具体改动更值钱：
+
+1. **CDP 合成触摸不能给手势类问题下结论。** `Input.dispatchTouchEvent` 把滚动指令直接喂给合成器，
+   绕过 `touch-action` 的手势仲裁：把值设成 `pan-x`（竖向本该锁死），实测竖滑照样滚 500px。
+   第 5 条「本地三步都正常、上手机整页锁死」就是这么漏掉的。合成触摸只可信「布局 / 尺寸 / 横向位移」。
+2. **沙箱里起无头 Chrome 必须带 `--no-sandbox`。** 否则 `sandbox initialization failed` → GPU 进程退出 →
+   `GPU process isn't usable. Goodbye.` 立刻退出；只加 `--disable-gpu` 不管用。
+3. **「手机什么都点不了」先查服务端，再查前端。** 最初判成前端事件没绑，实际是写接口 403，
+   而按钮 `disabled` 又没有任何提示。现在两侧都有信号：`/api/health` 回 `can_write`，页面顶部红条说明原因。
+
+**当前状态**：服务端口 9811；库内 408 行 / 383 期 / 最新 401 / 盲盒 19 期 44 行；
+提交到 `1db8b97`；滚动体感仍需真机确认（桌面无头 Chrome 复现不出 `touch-action` 仲裁）。
+
+---
+
 ## 维护备注
 
 - 改 `config.py` 或 `indicators.py` 后**必须重启服务**（顶层 import，不会热加载）。只改 `web/index.html` 刷新即可。
