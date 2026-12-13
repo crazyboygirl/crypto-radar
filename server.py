@@ -804,6 +804,7 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": True, "address": addr, "chainId": cid,
                 "chainName": info["name"], "native": info["native"],
                 "hours": hours, "config": cfg, "verdict": verdict,
+                "selfKind": onchain.addr_kind(cid, addr),
                 "byToken": walletflow.by_token(addr, cid, hours),
                 "coverage": cov, "canWrite": can_write,
                 "scanning": WALLET_LOCK.locked(), "scan": dict(WALLET_STATE),

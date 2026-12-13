@@ -2159,6 +2159,8 @@ function fmtUsd(v){
   if (a > 0) return n.toPrecision(2);
   return '—';
 }
+// 聚合数字用这个：0 就是 0（「净流入 $—」会被看成没数据，实际是两向刚好打平）
+function fmtUsdSum(v){ const n = Number(v) || 0; return n === 0 ? '0' : fmtUsd(n); }
 function fmtAmt(v){
   const n = Number(v) || 0, a = Math.abs(n);
   if (a >= 1e8) return (n / 1e8).toFixed(2) + ' 亿';
@@ -2262,6 +2264,16 @@ function renderWdHead(d){
   const cfg = d.config || {};
   if (document.activeElement !== $('#wdInterval'))
     setWdIntervalSelect(cfg.intervalSec || 300);
+  // 地址本身的身份：交易所热钱包 / DEX 路由 / 合约算出来的压力比不能当持仓方向看
+  const sk = d.selfKind || {};
+  const SELF_HINT = {
+    cex: '这个地址本身是交易所钱包 —— 进出是客户资金，不代表单一主体在吸筹或砸盘',
+    dex: '这个地址本身是 DEX 路由/池子 —— 双向流水是撮合结果，压力比不等于持仓方向',
+    contract: '这个地址是合约 —— 流水可能由业务逻辑触发，别当成人做的买卖',
+  };
+  const hint = SELF_HINT[sk.kind] || '';
+  $('#wdTagline').textContent = hint;
+  $('#wdTagline').style.display = hint ? '' : 'none';
   const cov = d.coverage || {};
   const src = d.source || {};
   $('#wdTokenCount').textContent = src.tokens || 15;
@@ -2291,12 +2303,12 @@ function renderWdVerdict(v){
     ? `买入压力比 ${(ratio * 100).toFixed(0)}%（流入非稳定币 / 流入+流出）`
     : '样本不足，结论仅供参考';
   const items = [
-    ['净流入', '$' + fmtUsd(v.net_usd), (Number(v.net_usd) || 0) >= 0 ? 'wd-up' : 'wd-down'],
-    ['买入（吸筹）', '$' + fmtUsd(v.buy_usd)],
-    ['卖出（抛压）', '$' + fmtUsd(v.sell_usd)],
-    ['交易所提币', '$' + fmtUsd(v.cex_in_usd)],
-    ['充值交易所', '$' + fmtUsd(v.cex_out_usd)],
-    ['DEX 买入/卖出', '$' + fmtUsd(v.dex_buy_usd) + ' / $' + fmtUsd(v.dex_sell_usd)],
+    ['净流入', '$' + fmtUsdSum(v.net_usd), (Number(v.net_usd) || 0) >= 0 ? 'wd-up' : 'wd-down'],
+    ['买入（吸筹）', '$' + fmtUsdSum(v.buy_usd)],
+    ['卖出（抛压）', '$' + fmtUsdSum(v.sell_usd)],
+    ['交易所提币', '$' + fmtUsdSum(v.cex_in_usd)],
+    ['充值交易所', '$' + fmtUsdSum(v.cex_out_usd)],
+    ['DEX 买入/卖出', '$' + fmtUsdSum(v.dex_buy_usd) + ' / $' + fmtUsdSum(v.dex_sell_usd)],
   ];
   $('#wdNums').innerHTML = items.map(([k, val, cls]) =>
     `<span>${esc(k)}<b class="${cls || ''}">${esc(val)}</b></span>`).join('');

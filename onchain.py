@@ -700,7 +700,11 @@ def fetch_transfers(chain_id, addr, since_block=0, pages=3, max_rows=None, days=
             note = (f"抓取失败 {len(errs)}/{len(errs)} 批：{errs[0][:70]}"
                     f"（公共 RPC 限速，稍后会自动重试）")
         else:
-            note = f"白名单模式无数据（仅覆盖 {len(info['whitelist'])} 个主流币）"
+            # 增量扫到 0 条 ≠「这个地址没有数据」：库里可能已经存了几十笔，
+            # 只是这段时间没有新转账。状态栏直接写「无数据」会让人以为表坏了。
+            note = (f"白名单模式增量扫描：这段时间没有新转账"
+                    f"（仅覆盖 {len(info['whitelist'])} 个主流币）" if since_block
+                    else f"白名单模式无数据（仅覆盖 {len(info['whitelist'])} 个主流币）")
         if errs and rows:
             note += f"；{len(errs)} 批失败"
         if part_from:
@@ -942,6 +946,23 @@ def classify_counterparties(chain_id, self_addr, counterparts):
     return out
 
 
+def addr_kind(chain_id, addr):
+    """地址**自己**是什么：cex / dex / contract / wallet。
+
+    用途是给判定加一句免责：交易所热钱包的进出是客户资金、DEX 路由的双向流水是撮合，
+    这两类地址算出来的「买入压力比」跟单一主体的持仓选择没关系，页面必须说清楚。
+    """
+    a = normalize_addr(addr)
+    if a in CEX_ADDRESSES:
+        return {"kind": "cex", "label": CEX_ADDRESSES[a]}
+    if a in DEX_ADDRESSES:
+        return {"kind": "dex", "label": DEX_ADDRESSES[a]}
+    key = (int(chain_id), a)
+    if key not in _CODE_CACHE:
+        _contract_flags(int(chain_id), [a])
+    return {"kind": "contract" if _CODE_CACHE.get(key) else "wallet", "label": ""}
+
+
 # ============================================================ 行为语义与判定
 
 MAJOR_SYMBOLS = {"WETH", "ETH", "WBNB", "BNB", "WMATIC", "MATIC", "POL", "WPOL",
@@ -1118,17 +1139,24 @@ def verdict(rows, min_usd=1000.0, min_count=3):
         label, level = "强烈派发（砸盘）", 1
 
     reasons = []
-    if cex_out > 0:
+    valued = [r for r in rows if (r.get("usd") or 0) > 0]
+    if not enough:
+        # 3 笔 0.04 美元的转账也算「样本」的话，任何地址都能凑出一个结论。
+        # 门槛不够时先把话说在前面，别让标签显得像真的判出来了。
+        reasons.append(
+            f"有估值的只有 {len(valued)} 笔 / {total + stable_in + stable_out:,.0f} 美元，"
+            f"不够下结论（门槛 {min_usd:,.0f} 美元且 ≥{min_count} 笔）")
+    if cex_out >= 100:
         reasons.append(f"转进交易所 {cex_out:,.0f} 美元 —— 最直接的抛售前兆")
-    if dex_sell > 0:
+    if dex_sell >= 100:
         reasons.append(f"经 DEX 卖出 {dex_sell:,.0f} 美元")
-    if cex_in > 0:
+    if cex_in >= 100:
         reasons.append(f"从交易所提币 {cex_in:,.0f} 美元 —— 币提到自持地址")
-    if dex_buy > 0:
+    if dex_buy >= 100:
         reasons.append(f"经 DEX 买入 {dex_buy:,.0f} 美元")
-    if stable_in > 0 and buy <= 0:
+    if stable_in >= 100 and buy <= 0:
         reasons.append(f"净收稳定币 {stable_in:,.0f} 美元，币没回流 —— 更像落袋")
-    if stable_out > 0 and sell <= 0:
+    if stable_out >= 100 and sell <= 0:
         reasons.append(f"净付稳定币 {stable_out:,.0f} 美元扫货")
     if not reasons:
         reasons.append("窗口内没有交易所/DEX 相关动作，只有普通钱包间转账")
