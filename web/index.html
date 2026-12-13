@@ -1272,7 +1272,9 @@ function setActiveView(name){
   // 各页数据按需加载，不拖累雷达页首屏
   if (name === 'monitor'){ loadWatch(); loadWalletSwitch(); }
   if (name === 'alpha'){ loadAlpha(); syncAlphaSticky(); }
-  if (name === 'addr') initAddrPage();
+  // 详情页也顺手刷一次开关：从监控页拨了开关再切回来时，initAddrPage 因为
+  // 「地址没变」会直接返回，不补这一下按钮会一直停在旧状态
+  if (name === 'addr'){ initAddrPage(); loadWalletSwitch(); }
 }
 
 // 二级：底部雷达 / 数字货币，两个子视图各带自己的右上角操作组
