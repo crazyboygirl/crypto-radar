@@ -44,6 +44,16 @@ CG_SYNC = {"enabled": False, "at": f"{config.COINGLASS_SYNC_HOUR:02d}:{config.CO
            "next_at": 0, "last_at": 0, "state": "idle", "msg": "",
            "runs": 0, "fails": 0, "day": None}
 
+# ---- 地址资金流：后台定时扫描 ----
+# 与上面几个线程的区别：这里要按「每个地址各自配置的间隔」轮转，不是一个全局固定周期，
+# 所以 worker 只负责挑 due 的地址，间隔本身存在 wallet_watch_config 表里。
+WALLET_LOCK = threading.Lock()
+WALLET_STATE = {"state": "idle", "msg": "", "at": 0, "address": "", "chainId": 0,
+                "fetched": 0, "written": 0, "note": ""}
+WALLET_WORKER_TICK = 5          # 每 5 秒看一次有没有到点的地址
+WALLET_QUEUE = []               # 正在跑 / 排队中的 (address, chainId)
+WALLET_QLOCK = threading.Lock()
+
 MIME = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -133,6 +143,100 @@ def start_alpha_collect_async():
 
     threading.Thread(target=job, daemon=True).start()
     return True, "已开始采集"
+
+
+# ---------------------------------------------------------------- 地址资金流扫描
+def scan_wallet_async(address, chain_id, force_full=False):
+    """异步扫一个地址。返回 (是否已开始, 提示)。
+
+    全局只有一把锁：公共 RPC 有速率限制，而且同一条链上并发抓取容易被判定成滥用。
+    所以并发请求一律改成「排队等」，不再直接回 429 —— 用户点「立即扫描」时
+    后台定时线程正占着锁的概率并不低，直接报错会让人以为按钮坏了。
+    """
+    key = (address, int(chain_id))
+    with WALLET_QLOCK:
+        if key in WALLET_QUEUE:
+            return True, "这个地址已经在跑或排队中，跑完就会刷新"
+        WALLET_QUEUE.append(key)
+
+    def job():
+        got = WALLET_LOCK.acquire(timeout=240)
+        try:
+            if not got:
+                WALLET_STATE.update({"state": "error", "at": time.time(),
+                                     "msg": "排队超时：前面的扫描太久，稍后再试"})
+                return
+            import walletflow
+            WALLET_STATE.update({"state": "running", "msg": "正在抓链上转账…",
+                                 "at": time.time(), "address": address,
+                                 "chainId": chain_id})
+            r = walletflow.scan(address, chain_id, force_full=force_full)
+            WALLET_STATE.update({
+                "state": "ok", "at": time.time(), "fetched": r.get("fetched") or 0,
+                "written": r.get("written") or 0, "note": r.get("note") or "",
+                "msg": f"抓 {r.get('fetched')} 条 / 入库 {r.get('written')} 条",
+            })
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            WALLET_STATE.update({"state": "error", "at": time.time(), "msg": str(e)[:200]})
+        finally:
+            if got:
+                WALLET_LOCK.release()
+            with WALLET_QLOCK:
+                if key in WALLET_QUEUE:
+                    WALLET_QUEUE.remove(key)
+
+    threading.Thread(target=job, daemon=True).start()
+    return True, ("已开始扫描" if not WALLET_LOCK.locked() else "已排队，前面的扫完就开始")
+
+
+def _wallet_worker():
+    """常驻线程：按各地址自己的 interval_sec 轮转扫描。
+
+    只在「有人配置过」的地址上工作 —— 打开过详情页就会自动登记，
+    关掉页面后仍然继续跑（用户要的就是后台盯着）。
+    """
+    import walletflow
+    while True:
+        try:
+            due = walletflow.list_due(limit=2)
+            for c in due:
+                # 库里可能有「扩链时登记、后来又关掉」的地址（比如现在只开 BSC，
+                # 但之前试过 Base）。直接跳过并停用，别每 5 秒白跑一次网络请求。
+                try:
+                    import onchain
+                    if not onchain.is_enabled(c["chainId"]):
+                        walletflow.set_config(c["address"], c["chainId"], enabled=False)
+                        continue
+                except Exception:  # noqa: BLE001
+                    pass
+                if not WALLET_LOCK.acquire(blocking=False):
+                    break
+                try:
+                    WALLET_STATE.update({"state": "running", "msg": "定时扫描中…",
+                                         "at": time.time(), "address": c["address"],
+                                         "chainId": c["chainId"]})
+                    r = walletflow.scan(c["address"], c["chainId"])
+                    WALLET_STATE.update({"state": "ok", "at": time.time(),
+                                         "fetched": r.get("fetched") or 0,
+                                         "written": r.get("written") or 0,
+                                         "note": r.get("note") or "",
+                                         "msg": f"定时扫描：{r.get('fetched')} 条"})
+                except Exception:  # noqa: BLE001
+                    traceback.print_exc()
+                finally:
+                    WALLET_LOCK.release()
+                time.sleep(1)          # 地址之间留一口气，别把 RPC 占满
+        except Exception:              # noqa: BLE001  数据库没配好时静默重试
+            time.sleep(60)
+        time.sleep(WALLET_WORKER_TICK)
+
+
+def start_wallet_worker():
+    if any(t.name == "wallet-worker" for t in threading.enumerate()):
+        return
+    threading.Thread(target=_wallet_worker, name="wallet-worker", daemon=True).start()
+
 
 
 def _auto_collect_scheduler():
@@ -594,13 +698,33 @@ class Handler(BaseHTTPRequestHandler):
             # 采集进度轮询用：独立端点，避免每次查进度都把 383 行数据重拉一遍
             self._json({"ok": True, "state": ALPHA_COLLECT})
             return
+        if p.startswith("/address/"):
+            # 地址详情页：真路径而不是 hash，刷新 / 新标签 / 分享链接都能直接打开。
+            # 前端看到 pathname 以 /address/ 开头就切到这个视图。
+            self._file(config.WEB / "index.html")
+            return
+        if p == "/api/wallet/overview":
+            self._wallet_overview(q)
+            return
+        if p == "/api/wallet/transfers":
+            self._wallet_transfers(q)
+            return
+        if p == "/api/wallet/counterparties":
+            self._wallet_counterparties(q)
+            return
+        if p == "/api/wallet/config":
+            self._wallet_config_get(q)
+            return
+        if p == "/api/wallet/scan/state":
+            self._json({"ok": True, "state": dict(WALLET_STATE),
+                        "busy": WALLET_LOCK.locked()})
+            return
         if p == "/api/health":
-            local = _is_local(self.client_address[0])
             self._json({
                 "ok": True,
                 "port": self.server.server_address[1],
                 "runs": store.run_count(),
-                "local": local,
+                "local": _is_local(self.client_address[0]),
                 "can_write": _can_write(self.client_address[0]),
                 "coinglass_sync": dict(CG_SYNC),
                 "auto_collect": dict(AUTO_COLLECT_SCHED),
@@ -614,6 +738,149 @@ class Handler(BaseHTTPRequestHandler):
             self._file(config.WEB / rel)
             return
         self.send_error(404, "not found")
+
+    # ---------- 地址资金流（/address/<addr> 页面的数据） ----------
+    def _wallet_args(self, q, body=None):
+        """解析并校验 address / chain。失败时已经写好响应，返回 None。"""
+        src = body or {}
+        addr = str(src.get("address") or (q.get("addr") or [""])[0]).strip()
+        raw_chain = src.get("chain") or src.get("chainId") or (q.get("chain") or [1])[0]
+        try:
+            chain_id = int(raw_chain)
+        except (TypeError, ValueError):
+            chain_id = 1
+        if not addr:
+            self._json({"ok": False, "msg": "缺少 address 参数"}, 400)
+            return None
+        import onchain
+        if not onchain.is_evm(addr):
+            self._json({"ok": False, "msg": "只支持 0x 开头的 EVM 地址，"
+                                            "BTC/Tron 地址暂不支持资金流分析"}, 400)
+            return None
+        if not onchain.is_enabled(chain_id):
+            self._json({"ok": False,
+                        "msg": f"链 {chain_id} 暂未启用，当前只开了 BSC（56）。"
+                               f"其它链的适配器已留好，扩链只需改 onchain.ENABLED_CHAINS"}, 400)
+            return None
+        return onchain.normalize_addr(addr), chain_id
+
+    @staticmethod
+    def _hours_arg(q, body=None):
+        raw = (body or {}).get("hours") or (q.get("hours") or ["24"])[0]
+        try:
+            h = int(raw)
+        except (TypeError, ValueError):
+            h = 24
+        return max(1, min(h, 24 * 30))
+
+    def _wallet_overview(self, q):
+        got = self._wallet_args(q)
+        if not got:
+            return
+        addr, chain_id = got
+        hours = self._hours_arg(q)
+        try:
+            import onchain
+            import walletflow
+            cid, info = onchain.chain_info(chain_id)
+            cfg = walletflow.ensure_config(addr, cid)
+            rows = walletflow.window_rows(addr, cid, hours)
+            verdict = onchain.verdict(rows) if rows else {
+                "label": "暂无数据", "level": 3, "ratio": 0.5, "buy_usd": 0, "sell_usd": 0,
+                "net_usd": 0, "dex_buy_usd": 0, "dex_sell_usd": 0, "cex_in_usd": 0,
+                "cex_out_usd": 0, "stable_in_usd": 0, "stable_out_usd": 0,
+                "enough_sample": False, "reasons": ["还没有扫到转账记录"],
+            }
+            cov = walletflow.last_seen(addr, cid)
+            can_write = _can_write(self.client_address[0])
+            busy = WALLET_LOCK.locked()
+            # 首次打开自动抓一轮：否则用户进来只看到空表，以为坏了。
+            # 判据必须是「从没扫过」而不是「库里 0 条」—— 一个真的没有白名单币转账
+            # 的地址永远存不进 0 条以上，用 stored==0 当条件会让页面每次轮询都重开一轮
+            # 3 天全量扫描，公共节点被自己打满，页面还会一直卡在「正在首次采集」。
+            if not (cfg or {}).get("lastScanAt") and can_write and not busy:
+                scan_wallet_async(addr, cid, force_full=True)
+            self._json({
+                "ok": True, "address": addr, "chainId": cid,
+                "chainName": info["name"], "native": info["native"],
+                "hours": hours, "config": cfg, "verdict": verdict,
+                "byToken": walletflow.by_token(addr, cid, hours),
+                "coverage": cov, "canWrite": can_write,
+                "scanning": WALLET_LOCK.locked(), "scan": dict(WALLET_STATE),
+                "source": {"full": info["full"], "tokens": len(info["whitelist"]),
+                           "firstDays": walletflow.FIRST_DAYS},
+                "chains": onchain.enabled_chains(),
+            })
+        except Exception as e:  # noqa: BLE001
+            status, body = watch_api_error(e)
+            self._json(body, status)
+
+    def _wallet_transfers(self, q):
+        got = self._wallet_args(q)
+        if not got:
+            return
+        addr, chain_id = got
+        try:
+            import walletflow
+            cid, _info = __import__("onchain").chain_info(chain_id)
+            try:
+                limit = max(1, min(int((q.get("limit") or ["100"])[0]), 500))
+            except (TypeError, ValueError):
+                limit = 100
+            try:
+                offset = max(0, int((q.get("offset") or ["0"])[0]))
+            except (TypeError, ValueError):
+                offset = 0
+            valued = (q.get("valued") or ["0"])[0].lower() in ("1", "true", "on")
+            d = walletflow.transfers(addr, cid, self._hours_arg(q), limit, offset, valued)
+            self._json({"ok": True, **d, "limit": limit, "offset": offset})
+        except Exception as e:  # noqa: BLE001
+            status, body = watch_api_error(e)
+            self._json(body, status)
+
+    def _wallet_counterparties(self, q):
+        got = self._wallet_args(q)
+        if not got:
+            return
+        addr, chain_id = got
+        try:
+            import onchain
+            import walletflow
+            cid, _info = onchain.chain_info(chain_id)
+            try:
+                limit = max(1, min(int((q.get("limit") or ["50"])[0]), 200))
+            except (TypeError, ValueError):
+                limit = 50
+            try:
+                min_usd = max(0.0, float((q.get("min") or ["0"])[0]))
+            except (TypeError, ValueError):
+                min_usd = 0.0
+            rows = walletflow.counterparties(addr, cid, self._hours_arg(q), min_usd, limit)
+            for r in rows:
+                r["label"] = onchain.CEX_ADDRESSES.get(r["address"]) or \
+                             onchain.DEX_ADDRESSES.get(r["address"]) or ""
+            self._json({"ok": True, "rows": rows, "minUsd": min_usd})
+        except Exception as e:  # noqa: BLE001
+            status, body = watch_api_error(e)
+            self._json(body, status)
+
+    def _wallet_config_get(self, q):
+        got = self._wallet_args(q)
+        if not got:
+            return
+        addr, chain_id = got
+        try:
+            import onchain
+            import walletflow
+            cid, info = onchain.chain_info(chain_id)
+            cfg = walletflow.ensure_config(addr, cid)
+            self._json({"ok": True, "config": cfg, "chainName": info["name"],
+                        "canWrite": _can_write(self.client_address[0]),
+                        "minInterval": walletflow.MIN_INTERVAL,
+                        "maxInterval": walletflow.MAX_INTERVAL})
+        except Exception as e:  # noqa: BLE001
+            status, body = watch_api_error(e)
+            self._json(body, status)
 
     def do_POST(self):
         u = urlparse(self.path)
@@ -649,6 +916,38 @@ class Handler(BaseHTTPRequestHandler):
                 return
             ok, msg = set_stable_watch(raw in ("1", "true", "on"))
             self._json({"ok": ok, "msg": msg, "watch": STABLE_SCHED["watch"]})
+            return
+        if u.path == "/api/wallet/scan":
+            if not self._can_write():
+                self._json({"ok": False, "msg": "扫描只允许在运行服务的本机或同一局域网发起"}, 403)
+                return
+            body = self._body()
+            got = self._wallet_args(q, body)
+            if not got:
+                return
+            addr, chain_id = got
+            ok, msg = scan_wallet_async(addr, chain_id, force_full=bool(body.get("full")))
+            self._json({"ok": ok, "msg": msg, "state": dict(WALLET_STATE)}, 202 if ok else 429)
+            return
+        if u.path == "/api/wallet/config":
+            if not self._can_write():
+                self._json({"ok": False, "msg": "改配置只允许在运行服务的本机或同一局域网发起"}, 403)
+                return
+            body = self._body()
+            got = self._wallet_args(q, body)
+            if not got:
+                return
+            addr, chain_id = got
+            try:
+                import walletflow
+                cfg = walletflow.set_config(addr, chain_id,
+                                            interval_sec=body.get("intervalSec"),
+                                            enabled=body.get("enabled"),
+                                            pages=body.get("pages"))
+                self._json({"ok": True, "config": cfg, "msg": "已保存"})
+            except Exception as e:  # noqa: BLE001
+                status, payload = watch_api_error(e)
+                self._json(payload, status)
             return
         if u.path == "/api/watchlist":
             if not self._can_write():
@@ -726,6 +1025,8 @@ def main(collect_on_start=False):
     store.init()
     # 主采集定时线程：每 AUTO_COLLECT_INTERVAL_SEC 秒自动采一轮（与手动采集共用锁）
     start_auto_collect_scheduler()
+    # 地址资金流的定时扫描线程：按每个地址自己配置的间隔轮转（默认 5 分钟）
+    start_wallet_worker()
     # 稳定币定时采集+QQ推送：随主进程启动的daemon线程，主进程退出即终止
     start_stable_scheduler()
     # CoinGlass ETF 每日定时补录：同样随主进程起停

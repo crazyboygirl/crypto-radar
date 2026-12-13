@@ -117,8 +117,10 @@ crypto-bottom-radar/
 ├── coinglass_etf.py CoinGlass 网页 ETF 抓取（Chrome headless + CDP，无 key）
 ├── start.sh        一键启动
 ├── watchlist.py    币圈监控地址表读写（MySQL crypto_radar.monitor_addresses，pymysql 延迟导入）
+├── onchain.py      链上转账抓取 + 估值 + 对手方分类 + 多/空判定（公共 RPC，无 key）
+├── walletflow.py   资金流存储与聚合（MySQL crypto_radar.wallet_transfer / wallet_watch_config）
 ├── alphaairdrop.py 币安 Alpha 空投表读写（MySQL crypto_radar.alpha_airdrop，含增量/全量采集、盲盒按币拆行、CSV 导入导出）
-├── web/index.html  看板（原生 JS + Canvas，左侧导航：币圈雷达〔底部雷达/数字货币〕+ 币圈监控〔地址表 CRUD〕+ Alpha 历史〔空投期次〕）
+├── web/index.html  看板（原生 JS + Canvas，左侧导航：币圈雷达〔底部雷达/数字货币〕+ 币圈监控〔地址表 CRUD + 地址资金流详情页〕+ Alpha 历史〔空投期次〕）
 └── data/           radar.db、cache/、alpha_airdrop_contracts.csv（Alpha 历史快照，已冻结：采集不再回写）
 ```
 
@@ -272,6 +274,14 @@ Sorsa 成功时**只用 X、不混源**（阈值是按单一语料标的，混�
 | GET | `/api/alpha` | Alpha 空投全部活动（只读）。可选 `?q=关键词`（项目名/代币符号/合约地址/alphaId 模糊匹配，**纯数字按期号精确命中**）、`?chain=BSC`；返回 `rows` / `count` / `summary`（含 `total` 行数、`periods` 期数、`latestSeq` 最新期号、`boxPeriods` 盲盒期数、`boxRows` 盲盒行数）/ `chains` / `collect` / `canWrite` / `db` |
 | GET | `/api/alpha/collect` | 采集进度（给页面轮询用，不重拉数据）：`{state:{state,page,pages,fetched,msg,result}}` |
 | POST | `/api/alpha/collect` | 触发一次**增量**采集（只补库里没有的期号，翻到已知期号就停；后台线程）：202=已开始，429=上一轮还没跑完，403=来源既非本机也非局域网 |
+| GET | `/address/<0x…>` | 地址资金流详情页（返回 index.html，前端按 path 切到 `#view-addr`） |
+| GET | `/api/wallet/overview?addr=&chain=56&hours=24` | 头部 + 判定 + 币种汇总 + 覆盖度 + 扫描状态；`stored=0` 时**自动触发首轮扫描** |
+| GET | `/api/wallet/transfers?addr=&chain=&hours=&limit=&offset=&onlyValued=1` | 转账明细（含 `usd` / `price` / `counterparty` / `cpType` / `action`） |
+| GET | `/api/wallet/counterparties?addr=&chain=&hours=&limit=&minUsd=` | 大额对手方聚合（对手方反查） |
+| GET | `/api/wallet/config?addr=&chain=` | 该地址的扫描配置；返回 `minInterval` / `maxInterval` |
+| POST | `/api/wallet/config` | 存配置 `{address, chain, intervalSec}`，间隔夹在 60~86400 秒 |
+| GET | `/api/wallet/scan/state` | 扫描进度（`state` / `msg` / `fetched` / `written` / `note` / `busy`），页面轮询用 |
+| POST | `/api/wallet/scan` | 触发一次扫描，`{address, chain, full?:true}`；**抢不到锁时排队而不是报错** |
 
 `config.DB` 支持环境变量 `RADAR_DB` 覆盖，方便拿临时库做回归：
 
@@ -343,6 +353,171 @@ RADAR_DB=/tmp/test.db python3 radar.py collect
 列表列：`# / 地址 / 备注 / 标签 / 状态 / 重点 / 创建时间 / 修改时间 / 操作`。地址**完整展示、不截断**
 （`word-break` 换行），窄屏下表格整体横向滚动，不会压成一行一个字。重点列显示 `★ 重点` 或 `—`；
 标签做成小胶囊，单行显示、超长省略号（`title` 里有完整值），空标签显示 `—`。
+
+地址列是链接（蓝色下划线，`target=_blank`）：点它新开 `/address/0x…`，
+进**地址资金流详情页**看这个地址在吸筹还是派发、每笔值多少钱、谁给它打过钱 —— 见下一节。
+
+---
+
+## 地址资金流详情页（onchain.py + walletflow.py）
+
+在【币圈监控】列表里点地址（蓝色下划线那列）会新开一个页面 `/address/0x…`，
+回答三个问题：**这个地址在吸筹还是在派发**、**每笔转账值多少钱**、**谁给它打过钱**。
+
+### 页面有什么
+
+| 区块 | 内容 |
+|---|---|
+| 头部 | 链徽章、完整地址、复制、**扫描间隔下拉**（1/5/15/30/60 分钟，存库、每地址独立）、「立即扫描」 |
+| 判定卡 | 五档标签（强烈积累 / 偏积累 / 中性 / 偏派发 / 强烈派发）+ 买入压力比进度条 + 净流入 / 买入 / 卖出 / 交易所提币 / 交易所充值 / DEX 买卖拆解 + 判定理由 |
+| 统计窗口 | 统计窗口（默认 24h）、库内笔数、买入·卖出合计、最近一笔时间 |
+| 按币种汇总 | 每个币的 买入 / 卖出 / 净额 / 笔数 / 最近时间（买入＝收到币，卖出＝转出币） |
+| 大额对手方 | 按金额排序的对手方，标 `DEX / 交易所 / 合约 / 钱包`，「转入」列就是**给它打过钱的地址** |
+| 转账明细 | 时间 / 方向 / 币种 / 数量 / **美元价值** / 对手方 / 行为（`buy_dex` `sell_dex` `cex_deposit` `cex_withdraw` …），可勾「只看有估值的」、分页加载 |
+
+### 数据流
+
+```
+浏览器 /address/0x…  →  server.py 路由  →  walletflow.scan()
+                                            ├─ onchain.fetch_transfers()  抓
+                                            ├─ onchain.enrich()           估值 + 对手方分类
+                                            └─ walletflow.upsert_transfers() 入库
+后台 wallet-worker 线程：每 5 秒挑一次「到点」的地址，走同一条 scan()
+```
+
+### 数据源：公共 RPC + 白名单（无 API key）
+
+`onchain.ENABLED_CHAINS = (56,)` —— **当前只开 BSC**。其余链的适配器（RPC、块浏览器、出块时间、
+代币白名单、`token_kind` 地址表）全部保留，扩链只改这一行常量。
+
+两条适配器分工：
+
+- **有 Blockscout 实例的链（ETH / Base / Polygon / Arbitrum…）**：走 `blockscout=full`，
+  分页抓 `/api/v2/addresses/{addr}/token-transfers` + `/transactions`，能拿到长尾代币与原生币。
+- **没有的链（BSC 当前走这条）**：走**白名单 `eth_getLogs`**，只查内置 15 个主流币的
+  `Transfer` 事件（USDT/USDC/BUSD/FDUSD/WBNB/BTCB/ETH/CAKE/LINK/SHIB/DOT/XRP/ADA/BCH/FLOKI）。
+
+**为什么必须白名单**：公共节点（publicnode、bsc-dataseed）不允许「不带合约地址」的 `getLogs`
+—— 试过 `topics:[Transfer, null, addr]` 全链扫，返回 `-32701` / `-32005 limit exceeded` / 403。
+而「某地址收到过哪些代币」这件事在 `getLogs` 里问不出来：一笔 ERC20 转账的 `tx.to` 是**代币合约**，
+收款地址只出现在日志里，不给合约地址就没法缩小范围。这是无 key 的硬边界，不是没做。
+
+头部的数据源提示会如实写「白名单模式（仅 15 个主流币，长尾代币与原生币不计）」，
+页脚也重复了一遍 —— 别把它当成全量。
+
+### 抓取参数（都是实测调出来的）
+
+| 常量 | 值 | 为什么 |
+|---|---|---|
+| `WHITELIST_SEG` | 10000 块 | publicnode 单次 `getLogs` 的块范围上限，再大直接报错 |
+| `WHITELIST_PROBE` | 2500 块 | **先探最新一段**：PancakeSwap 路由这类地址 2500 块就够 5000 笔上限，实测 4 秒 |
+| `WHITELIST_BUDGET` | 45 秒 | 单次抓取的时间预算。到点收手，并把「实际只覆盖到几小时前」写进提示，不装成回看了 3 天 |
+| `WHITELIST_FIRST_DAYS` | 3 天 | 用户要求「第一次只查最近 3 天」 |
+| `MAX_ROWS_PER_SCAN` | 5000 笔 | 单次入库上限，超出只留最近的 |
+| `CP_LOOKUP_LIMIT` | 150 | 只给最大的 150 个对手方查 `eth_getCode`，否则几千个地址串行查要 70 秒 |
+
+抓取顺序是**从最新块往回**：先 `WHITELIST_PROBE` 小窗口探底 → 不够再按 10000 块大段往前搬，
+每段跑完就检查是否到 cap，**到数立刻 break**。早期版本「先抓完 3 天再截断 5000」，
+遇到 PancakeSwap 路由（3 天 11.7 万笔）90 秒都跑不完，还白传了 11 万条 JSON。
+
+### 估值：实时价，不是转账当时的价
+
+`onchain.price_usd()` 按优先级取：
+
+1. 稳定币直接记 `1`（USDT/USDC/BUSD/FDUSD/USDe…，按**合约地址**判定，不看 symbol）
+2. Blockscout 返回的 `exchange_rate` 提示值
+3. Binance 现货 `api.binance.com/api/v3/ticker/price`（无 key）
+4. DexScreener `tokens/v1/{chain}/{addr}`（无 key）
+5. CoinGecko 兜底
+
+价格缓存 120 秒，**查不到也缓存**（否则每笔都重试超时）。估不出来的行 `usd=0`，
+明细里勾「只看有估值的」可以过滤，判定时会排除这些行。
+
+`token_kind()` 判断「是不是稳定币」用的是**合约地址 → 类型**的映射表，不是 symbol：
+Polygon 的 WMATIC 已改名 WPOL、Arbitrum 返回的符号是 `USD₮0`，靠 symbol 猜会把稳定币当成山寨币，
+买卖压力直接算反。
+
+### 判定：对手方语义 + 压力比
+
+不看 K 线，只看钱往哪走。每笔先按对手方定行为：
+
+| 对手方 | 方向 | 行为 | 含义 |
+|---|---|---|---|
+| DEX（PancakeSwap/Uniswap/Router…） | 转给 DEX | `sell_dex` | 卖出砸盘 |
+| DEX | 从 DEX 收到 | `buy_dex` | 买入吸筹 |
+| 交易所（币安/OKX/Bybit…内置地址库） | 转给交易所 | `cex_deposit` | 准备卖 |
+| 交易所 | 从交易所收到 | `cex_withdraw` | 提币囤着 |
+| 其它 | 转入 / 转出 | `transfer_in` / `transfer_out` | 中性，只进对手方表 |
+
+然后 `verdict()` 算**买入压力比**（剔除稳定币，因为稳定币转账不代表方向）：
+
+```
+ratio = buy_usd / (buy_usd + sell_usd)
+≥0.70 强烈积累 · ≥0.55 偏积累 · ≥0.45 中性 · ≥0.30 偏派发 · <0.30 强烈派发
+```
+
+样本太小（`enough_sample=False`）时降级成「样本不足」，不硬给结论。
+判定卡下面会列出理由（哪些金额进了 DEX、哪些进了交易所），不是只给一个标签。
+
+### 对手方反查（「有没有给该地址大额转账过的地址」）
+
+`walletflow.counterparties()` 按对手方聚合 `inUsd / outUsd / 笔数 / 首次 / 最近`，
+再按总金额排序取前 50。**「转入」列非零的就是给它打过钱的地址** —— 资金来源反查。
+对手方类型来自 `_contract_flags()` 查 `eth_getCode`（有代码=合约，没代码=钱包）+ 内置 CEX/DEX 地址库；
+没收录的交易所会显示成「钱包」，这是启发式结论，页脚写明了别当权威归属。
+
+### 两张表
+
+```sql
+wallet_transfer        -- 唯一键 (chain_id, address, tx_hash, log_index, token_addr)
+  chain_id, address, tx_hash, log_index, token_addr, symbol, decimals,
+  direction(in/out), amount, price, usd, counterparty, cp_type, action,
+  block_no, ts, created_at
+
+wallet_watch_config    -- 主键 (address, chain_id)
+  interval_sec(默认300, 夹在 60~86400), enabled, pages,
+  last_block(增量游标), last_scan_at, last_status
+```
+
+- 入库用 `INSERT … ON DUPLICATE KEY UPDATE`，重复扫同一笔不会翻倍。
+- `last_block` 用 `GREATEST(last_block, …)` 单调推进，游标不会倒退。
+- **空结果也推游标**：一个「3 天内没有白名单币转账」的地址，早期版本游标一直是 0，
+  每次都要重扫 3 天（40~55 秒），后台定时线程还会因此长期占着扫描锁。
+  现在抓取成功但 0 条时游标推到链头，第二次扫描 0.5 秒返回。
+  抓取**失败**（限速）时不推游标，否则那几天数据就永久漏了。
+
+### 定时扫描
+
+`server.start_wallet_worker()` 在 `main()` 里启动一个 daemon 线程，每 5 秒
+`walletflow.list_due()` 挑「`enabled=1` 且距上次扫描已过 `interval_sec`」的地址，
+**按地址各自的间隔轮转**（不是一个全局周期）。
+
+- 打开过详情页就会自动登记进 `wallet_watch_config`，关掉页面照样后台跑。
+- 全局只有一把扫描锁：公共 RPC 有速率限制，并发抓同一节点会被判定成滥用。
+  定时线程抢不到锁就下一轮再说；**用户点「立即扫描」抢不到锁时是排队，不是报错**
+  （`WALLET_QUEUE` 去重，同一地址在跑时不重复排队，最多等 240 秒）。
+- 未启用链上的地址（比如扩链实验留下的 Base 地址）会被自动 `enabled=0`，不再每轮白跑。
+
+### 实测性能
+
+| 场景 | 数据量 | 耗时 |
+|---|---|---|
+| PancakeSwap 路由，首次全量 3 天 | 5000 笔（上限） | 18~34 秒（节点延迟波动） |
+| 同一地址，增量（5 分钟 ≈ 100 块） | 2711 笔 | 9.3 秒 |
+| 普通地址（44 笔），首次全量 | 44 笔 | 42 秒（成本是 9 段空区间扫描） |
+| 同一地址，增量 | 0 笔 | 0.5 秒 |
+| **15 个币一条都没转的地址，首次全量** | 0 笔 | 48 秒（到 45 秒预算收手，覆盖约 30 小时） |
+| 白名单 `getLogs` 单批 30 调用 / 10000 块 | 空 | 1.2~13.9 秒（**同一请求形状波动极大，是节点侧排队，不是代码问题**） |
+
+### 已知局限
+
+- **只开 BSC**：`ENABLED_CHAINS=(56,)`，调其它链会返回 400 并提示改这个常量。
+- **白名单模式有盲区**：长尾代币、原生 BNB 转账、以及不在 15 个币里的任何转账都看不到。
+  一个地址如果在山寨币上大量进出，这里的结论会失真 —— 所以页面上写死了数据源说明。
+- **估值是扫描时刻的价**，不是转账当时的价。跨天回看时，老转账的美元价值会被现价拉偏。
+- **对手方类型靠内置库**，未收录的 CEX 会被当钱包；「转进某地址」不等于「一定是充值到交易所」。
+- **压力比只是启发式**：它回答「钱进出的方向」，不回答「价格会不会涨」。DEX 里的买卖对倒、
+  做市商的双向流水都会让 ratio 趋近 0.5（这在 PancakeSwap 路由自己身上就是典型）。
 
 ---
 

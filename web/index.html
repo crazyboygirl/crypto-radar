@@ -455,6 +455,64 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
   .toast.show{transform:none}
   footer{font-size:10.5px}
 }
+
+/* ===================== 地址资金流页 ===================== */
+.wd-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.wd-chain{font-size:10.5px;font-weight:600;letter-spacing:.6px;color:#fff;background:#b07800;
+  padding:2px 7px;border-radius:5px}
+.wd-full{font-size:12.5px;word-break:break-all;color:var(--text)}
+.wd-tagline{font-size:11.5px;color:var(--dim)}
+.wd-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:11px}
+.wd-ivl{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.wd-ivl select{padding:5px 8px;border:1px solid var(--line);border-radius:7px;
+  background:var(--card);color:var(--text);font-size:12px}
+.wd-cover{margin-top:10px;font-size:11.5px;color:var(--dim);line-height:1.75}
+.wd-cover b{color:var(--muted);font-weight:500}
+
+.wd-verdict{margin-top:0}
+.wd-vd-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.wd-badge{font-size:17px;font-weight:600;padding:3px 13px;border-radius:9px;
+  background:var(--card2);border:1px solid var(--line);color:var(--muted)}
+/* 涨红跌绿：积累=红（看多），派发=绿（看空） */
+.wd-badge.lv5,.wd-badge.lv4{color:var(--up);border-color:rgba(224,41,63,.35);background:rgba(224,41,63,.06)}
+.wd-badge.lv2,.wd-badge.lv1{color:var(--down);border-color:rgba(10,157,99,.35);background:rgba(10,157,99,.06)}
+.wd-vd-sub{font-size:11.5px;color:var(--dim)}
+.wd-bar{height:6px;border-radius:3px;background:var(--card2);margin:12px 0 10px;overflow:hidden}
+.wd-bar-fill{height:100%;width:50%;border-radius:3px;background:var(--up);
+  transition:width .35s ease, background .35s ease}
+.wd-vd-nums{display:flex;gap:20px;flex-wrap:wrap;font-size:11.5px;color:var(--muted)}
+.wd-vd-nums span{white-space:nowrap}
+.wd-vd-nums b{display:block;font-size:14px;color:var(--text);font-variant-numeric:tabular-nums}
+.wd-reasons{margin:11px 0 0 17px;font-size:12px;color:var(--muted);line-height:1.85}
+.wd-ph{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:11px}
+.wd-ph b{font-size:13px}
+.wd-ph .hint{font-size:11px;color:var(--dim)}
+.wd-chk{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px;cursor:pointer}
+.wd-empty{color:var(--dim);font-size:12px;padding:18px 0;text-align:center}
+.wd-more{text-align:center;margin-top:11px}
+.wd-foot{margin-top:22px;font-size:11px;color:var(--dim);line-height:1.85;
+  border-top:1px dashed var(--line);padding-top:12px}
+/* 明细表：地址列容易超长，给个上限 */
+.wd-tr .tx-cp{font-size:11.5px;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wd-tag{font-size:10px;padding:1px 6px;border-radius:4px;border:1px solid var(--line);
+  color:var(--muted);white-space:nowrap}
+.wd-tag.cex{color:var(--warn);border-color:rgba(176,120,0,.4)}
+.wd-tag.dex{color:#1a6fd4;border-color:rgba(26,111,212,.4)}
+.wd-tag.contract{color:var(--dim)}
+/* 监控表里的地址做成链接：点一下在新标签打开资金流详情页 */
+/* 地址链接：dotted 下划线在白底 + 等宽字体上几乎看不见，加一档蓝，
+   但别做成默认 <a> 那种亮蓝——地址在表里是主体内容，不能抢戏 */
+.addr-link{color:#1f6fd0;text-decoration:none;border-bottom:1px dotted rgba(31,111,208,.55);cursor:pointer}
+.addr-link:hover{color:#0f57ad;border-bottom-color:#0f57ad}
+.wd-up{color:var(--up)}
+.wd-down{color:var(--down)}
+@media(max-width:700px){
+  .wd-full{font-size:11px}
+  .wd-badge{font-size:15px}
+  .wd-vd-nums{gap:13px}
+  .wd-ivl select{font-size:16px}     /* 手机上 <16px 会触发 iOS 聚焦放大 */
+  .wd-foot{font-size:10.5px}
+}
 </style>
 </head>
 <body>
@@ -738,6 +796,82 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
       <b>alphaId 是项目编号不是期号</b>；<b>合约地址是项目代币合约，不是空投发放方</b>。除采集外本页只读。
     </footer>
   </div><!-- /view-alpha -->
+
+  <!-- ================= 地址资金流（/address/<addr> 打开的新页面） ================= -->
+  <div class="view" id="view-addr">
+    <div class="panel wd-head">
+      <div class="wd-title">
+        <span class="wd-chain" id="wdChain">BSC</span>
+        <span class="mono wd-full" id="wdFull">—</span>
+        <button class="sm" id="btnWdCopy">复制</button>
+        <span class="wd-tagline" id="wdTagline"></span>
+      </div>
+      <div class="wd-actions">
+        <label class="wd-ivl">扫描间隔
+          <select id="wdInterval">
+            <option value="60">1 分钟</option>
+            <option value="300">5 分钟</option>
+            <option value="900">15 分钟</option>
+            <option value="1800">30 分钟</option>
+            <option value="3600">1 小时</option>
+          </select>
+        </label>
+        <button id="btnWdScan">立即扫描</button>
+        <span class="upd" id="wdScanState"></span>
+      </div>
+      <div class="wd-cover" id="wdCover"></div>
+    </div>
+
+    <div class="panel wd-verdict" id="wdVerdict">
+      <div class="wd-vd-head">
+        <span class="wd-badge" id="wdLabel">正在加载…</span>
+        <span class="wd-vd-sub" id="wdVdSub"></span>
+      </div>
+      <div class="wd-bar"><div class="wd-bar-fill" id="wdBar"></div></div>
+      <div class="wd-vd-nums" id="wdNums"></div>
+      <ul class="wd-reasons" id="wdReasons"></ul>
+    </div>
+
+    <div class="astats" id="wdStats"></div>
+
+    <div class="panel">
+      <div class="wd-ph"><b>按币种汇总</b>
+        <span class="hint">买入＝收到币（吸筹）· 卖出＝转出币（抛压）；稳定币不计入买卖压力</span></div>
+      <div class="wtable-wrap"><table class="atable" id="wdTokenTable"><thead><tr>
+        <th>币种</th><th>买入</th><th>卖出</th><th>净额</th><th>笔数</th><th>最近</th>
+      </tr></thead><tbody></tbody></table></div>
+      <div class="wd-empty" id="wdTokenEmpty">暂无数据</div>
+    </div>
+
+    <div class="panel">
+      <div class="wd-ph"><b>大额对手方</b>
+        <span class="hint">「转入」列就是给它打过钱的地址 —— 资金来源反查</span></div>
+      <div class="wtable-wrap"><table class="atable" id="wdCpTable"><thead><tr>
+        <th>地址</th><th>类型</th><th>转入</th><th>转出</th><th>笔数</th><th>首次</th><th>最近</th>
+      </tr></thead><tbody></tbody></table></div>
+      <div class="wd-empty" id="wdCpEmpty">暂无数据</div>
+    </div>
+
+    <div class="panel">
+      <div class="wd-ph">
+        <b>转账明细</b>
+        <label class="wd-chk"><input type="checkbox" id="wdOnlyValued"> 只看有估值的</label>
+        <span class="hint" id="wdTrHint"></span>
+      </div>
+      <div class="wtable-wrap"><table class="atable" id="wdTrTable"><thead><tr>
+        <th>时间</th><th>方向</th><th>币种</th><th>数量</th><th>价值</th><th>对手方</th><th>行为</th>
+      </tr></thead><tbody></tbody></table></div>
+      <div class="wd-empty" id="wdTrEmpty">暂无数据</div>
+      <div class="wd-more"><button class="sm" id="btnWdMore" style="display:none">加载更多</button></div>
+    </div>
+
+    <footer class="wd-foot">
+      数据源：BSC 公共 RPC + 内置 <span id="wdTokenCount">15</span> 个主流币白名单
+      （<b>长尾代币与原生 BNB 转账不计入</b>，这是无 API key 的硬边界）。<br>
+      第一次打开只回看最近 <span id="wdFirstDays">3</span> 天；美元价值按<b>扫描时的行情</b>估算，不是转账当时的价。<br>
+      对手方类型靠内置地址库判断，未收录的交易所会显示成「钱包」——结论是启发式的，别当权威归属。
+    </footer>
+  </div><!-- /view-addr -->
 
   </div><!-- /main-inner -->
   </main>
@@ -1101,7 +1235,8 @@ window.addEventListener('resize', () => {
 let stablePolling = false;
 
 // 一级：币圈雷达 / 币圈监控 / Alpha 历史
-const VIEW_SEL = {radar: '#view-radar', monitor: '#view-monitor', alpha: '#view-alpha'};
+const VIEW_SEL = {radar: '#view-radar', monitor: '#view-monitor', alpha: '#view-alpha',
+                  addr: '#view-addr'};
 function setActiveView(name){
   document.querySelectorAll('#nav .nav-item').forEach(t =>
     t.classList.toggle('active', t.dataset.view === name));
@@ -1111,6 +1246,7 @@ function setActiveView(name){
   // 各页数据按需加载，不拖累雷达页首屏
   if (name === 'monitor') loadWatch();
   if (name === 'alpha'){ loadAlpha(); syncAlphaSticky(); }
+  if (name === 'addr') initAddrPage();
 }
 
 // 二级：底部雷达 / 数字货币，两个子视图各带自己的右上角操作组
@@ -1419,7 +1555,8 @@ function renderWatch(){
   body.innerHTML = watchRows.map((r, i) => `
     <tr class="${watchEditing === r.id ? 'editing' : ''}">
       <td class="idx">${i + 1}</td>
-      <td class="addr">${hl(r.address, q)}</td>
+      <td class="addr"><a class="addr-link" href="/address/${esc(r.address)}"
+        target="_blank" rel="noopener" title="打开资金流详情页">${hl(r.address, q)}</a></td>
       <td class="rmk">${r.remark ? hl(r.remark, q) : '<span style="color:var(--dim)">—</span>'}</td>
       <td class="tg">${r.tag ? `<span class="wtag" title="${esc(r.tag)}">${hl(r.tag, q)}</span>`
                              : '<span style="color:var(--dim)">—</span>'}</td>
@@ -1987,6 +2124,8 @@ $('#aPager').addEventListener('click', e => {
 });
 
 detectWrite().then(() => {
+  // 地址详情页是真路径 /address/<addr>，优先于 hash 路由
+  if (addrFromPath()){ setActiveView('addr'); return; }
   const h = location.hash;
   if (h === '#monitor') setActiveView('monitor');
   else if (h === '#alpha') setActiveView('alpha');
@@ -1995,6 +2134,325 @@ detectWrite().then(() => {
 });
 setInterval(load, 60000);
 setInterval(() => { if ($('#sub-stable').classList.contains('active')) loadStable(); }, 60000);
+
+/* ===================== 地址资金流页 ===================== */
+const WD = {
+  address: '', chainId: 56, hours: 24, cfg: null,
+  trOffset: 0, trLimit: 100, trTotal: 0, onlyValued: false,
+  bound: false, polling: false, refreshTimer: null, pollTimer: null,
+};
+const CHAIN_TXT = {1: 'ETH', 56: 'BSC', 137: 'Polygon', 42161: 'Arbitrum', 8453: 'Base'};
+
+function addrFromPath(){
+  const m = location.pathname.match(/^\/address\/(0x[0-9a-fA-F]{40})/i);
+  return m ? m[1].toLowerCase() : '';
+}
+function shortAddr(a){ return a ? a.slice(0, 6) + '…' + a.slice(-4) : ''; }
+
+// 金额显示：万/亿，别让表格里全是 0.00000123
+function fmtUsd(v){
+  const n = Number(v) || 0, a = Math.abs(n);
+  if (a >= 1e8) return (n / 1e8).toFixed(2) + ' 亿';
+  if (a >= 1e4) return (n / 1e4).toFixed(2) + ' 万';
+  if (a >= 100) return n.toFixed(0);
+  if (a >= 1) return n.toFixed(2);
+  if (a > 0) return n.toPrecision(2);
+  return '—';
+}
+function fmtAmt(v){
+  const n = Number(v) || 0, a = Math.abs(n);
+  if (a >= 1e8) return (n / 1e8).toFixed(2) + ' 亿';
+  if (a >= 1e4) return (n / 1e4).toFixed(2) + ' 万';
+  if (a >= 1) return n.toLocaleString('zh-CN', {maximumFractionDigits: 3});
+  if (a > 0) return n.toPrecision(3);
+  return '0';
+}
+const ACT_TXT = {
+  buy_dex: 'DEX 买入', sell_dex: 'DEX 卖出', cex_withdraw: '交易所提币',
+  cex_deposit: '充值交易所', transfer_in: '转入', transfer_out: '转出', self: '自转',
+};
+const CP_TXT = {cex: '交易所', dex: 'DEX', contract: '合约', eoa: '钱包', self: '自身'};
+
+function wdTag(type, label){
+  const t = CP_TXT[type] || type || '—';
+  const extra = label && label !== t ? ' ' + label : '';
+  return `<span class="wd-tag ${esc(type)}">${esc(t)}${esc(extra)}</span>`;
+}
+
+async function initAddrPage(){
+  const a = addrFromPath();
+  if (!a){
+    $('#wdFull').textContent = '地址无效';
+    $('#wdCover').textContent = '路径里没有合法的 0x 地址';
+    return;
+  }
+  if (WD.address === a) return;          // 已经初始化过，避免重复加载
+  WD.address = a;
+  $('#wdFull').textContent = a;
+  $('#wdChain').textContent = CHAIN_TXT[WD.chainId] || 'BSC';
+  bindWdOnce();
+  await loadWdOverview(true);
+  loadWdTransfers(true);
+  loadWdCounterparties();
+}
+
+function bindWdOnce(){
+  if (WD.bound) return;
+  WD.bound = true;
+  $('#btnWdCopy').onclick = async () => {
+    try { await navigator.clipboard.writeText(WD.address); toast('已复制地址'); }
+    catch { toast('复制失败，手动选中吧'); }
+  };
+  $('#btnWdScan').onclick = () => triggerWdScan();
+  $('#wdInterval').onchange = () => saveWdInterval();
+  $('#wdOnlyValued').onchange = e => {
+    WD.onlyValued = e.target.checked;
+    loadWdTransfers(true);
+  };
+  $('#btnWdMore').onclick = () => loadWdTransfers(false);
+}
+
+async function loadWdOverview(first){
+  try{
+    const r = await fetch(`/api/wallet/overview?addr=${WD.address}`
+      + `&chain=${WD.chainId}&hours=${WD.hours}`);
+    const d = await r.json();
+    if (!d.ok){
+      $('#wdCover').textContent = d.msg || '加载失败';
+      return;
+    }
+    WD.cfg = d.config || {};
+    renderWdHead(d);
+    renderWdVerdict(d.verdict);
+    renderWdStats(d);
+    renderWdTokens(d.byToken || []);
+    // 「库里 0 条」不等于「还在抓」：地址真的没有白名单币转账时，
+    // 用 stored==0 判断会让提示永远停在「正在首次采集」，用户以为卡死了。
+    const scanned = !!(WD.cfg && WD.cfg.lastScanAt);
+    const empty = !(d.coverage && d.coverage.stored);
+    if (d.scanning || (empty && !scanned)){
+      $('#wdScanState').textContent = '正在首次采集…（首次要回看 3 天，约 10–50 秒）';
+      startWdPoll();
+    } else if (!d.scanning){
+      $('#wdScanState').textContent = (empty && scanned) ? '已扫描，这个地址在白名单币上没有转账' : '';
+    }
+    scheduleWdRefresh();
+  }catch(e){
+    $('#wdCover').textContent = '加载失败：' + e.message;
+  }
+}
+
+function setWdIntervalSelect(sec){
+  // 库里可能存着下拉里没有的值（比如直接调接口设的 600 秒），
+  // 直接赋 value 匹配不到 option，下拉框就显示空白，看着像没加载出来。
+  const sel = $('#wdInterval');
+  if (!sel) return;
+  const v = String(Math.max(60, Math.round(Number(sec) || 300)));
+  if (![...sel.options].some(o => o.value === v)){
+    const o = document.createElement('option');
+    o.value = v;
+    const m = Math.round(Number(v) / 60);
+    o.textContent = m >= 60 ? `${(m / 60).toFixed(m % 60 ? 1 : 0)} 小时` : `${m} 分钟`;
+    sel.appendChild(o);
+  }
+  sel.value = v;
+}
+
+function renderWdHead(d){
+  const cfg = d.config || {};
+  if (document.activeElement !== $('#wdInterval'))
+    setWdIntervalSelect(cfg.intervalSec || 300);
+  const cov = d.coverage || {};
+  const src = d.source || {};
+  $('#wdTokenCount').textContent = src.tokens || 15;
+  $('#wdFirstDays').textContent = src.firstDays || 3;
+  const parts = [];
+  if (cov.stored) parts.push(`库内 <b>${cov.stored}</b> 笔 · 覆盖 ${esc(cov.firstAt || '—')} ~ ${esc(cov.lastAt || '—')}`);
+  else parts.push('还没有数据');
+  parts.push(`扫描间隔 <b>${Math.round((cfg.intervalSec || 300) / 60)} 分钟</b>`);
+  if (cfg.lastScanAt) parts.push(`上次扫描 ${esc(cfg.lastScanAt)}`);
+  if (cfg.status) parts.push(`数据源：${esc(cfg.status)}`);
+  $('#wdCover').innerHTML = parts.join(' · ');
+}
+
+function renderWdVerdict(v){
+  v = v || {};
+  const lv = Number(v.level) || 3;
+  const badge = $('#wdLabel');
+  badge.textContent = v.label || '—';
+  badge.className = 'wd-badge lv' + lv;
+  const ratio = Math.max(0, Math.min(1, Number(v.ratio) || 0));
+  const fill = $('#wdBar');
+  fill.style.width = (ratio * 100).toFixed(1) + '%';
+  // 买盘占优才用红色（涨），卖盘占优用绿色（跌）——A 股/币圈习惯
+  fill.style.background = ratio >= 0.55 ? 'var(--up)'
+    : (ratio <= 0.45 ? 'var(--down)' : 'var(--warn)');
+  $('#wdVdSub').textContent = v.enough_sample
+    ? `买入压力比 ${(ratio * 100).toFixed(0)}%（流入非稳定币 / 流入+流出）`
+    : '样本不足，结论仅供参考';
+  const items = [
+    ['净流入', '$' + fmtUsd(v.net_usd), (Number(v.net_usd) || 0) >= 0 ? 'wd-up' : 'wd-down'],
+    ['买入（吸筹）', '$' + fmtUsd(v.buy_usd)],
+    ['卖出（抛压）', '$' + fmtUsd(v.sell_usd)],
+    ['交易所提币', '$' + fmtUsd(v.cex_in_usd)],
+    ['充值交易所', '$' + fmtUsd(v.cex_out_usd)],
+    ['DEX 买入/卖出', '$' + fmtUsd(v.dex_buy_usd) + ' / $' + fmtUsd(v.dex_sell_usd)],
+  ];
+  $('#wdNums').innerHTML = items.map(([k, val, cls]) =>
+    `<span>${esc(k)}<b class="${cls || ''}">${esc(val)}</b></span>`).join('');
+  $('#wdReasons').innerHTML = (v.reasons || []).map(t => `<li>${esc(t)}</li>`).join('');
+}
+
+function renderWdStats(d){
+  const v = d.verdict || {};
+  const cov = d.coverage || {};
+  const parts = (d.byToken || []);
+  const lastAt = parts.length ? parts[0].lastAt : '';
+  $('#wdStats').innerHTML = [
+    ['统计窗口', `${WD.hours} 小时`, '按链上时间'],
+    ['转账笔数', (cov.stored || 0) + '', '库内累计'],
+    ['买入 / 卖出', '$' + fmtUsd(v.buy_usd) + ' / $' + fmtUsd(v.sell_usd), '非稳定币'],
+    ['最近一笔', lastAt ? lastAt.slice(5, 16) : '—', lastAt ? '' : '还没有数据'],
+  ].map(([k, val, sub]) => `
+    <div class="astat"><div class="k">${esc(k)}</div>
+      <div class="v">${esc(val)}</div><div class="d">${esc(sub || '')}</div></div>`).join('');
+}
+
+function renderWdTokens(rows){
+  const tb = $('#wdTokenTable tbody');
+  $('#wdTokenEmpty').style.display = rows.length ? 'none' : 'block';
+  $('#wdTokenEmpty').textContent = WD.cfg && WD.cfg.status
+    ? '暂无数据 —— ' + WD.cfg.status : '暂无数据';
+  tb.innerHTML = rows.slice(0, 60).map(t => {
+    const net = Number(t.netUsd) || 0;
+    return `<tr>
+      <td><b>${esc(t.symbol)}</b></td>
+      <td class="num">${t.inUsd ? '$' + fmtUsd(t.inUsd) : '—'}</td>
+      <td class="num">${t.outUsd ? '$' + fmtUsd(t.outUsd) : '—'}</td>
+      <td class="num ${net > 0 ? 'wd-up' : (net < 0 ? 'wd-down' : '')}">${net ? (net > 0 ? '+' : '−') + '$' + fmtUsd(Math.abs(net)) : '—'}</td>
+      <td class="num">${t.inCount}/${t.outCount}</td>
+      <td class="time">${esc((t.lastAt || '').slice(5, 16))}</td>
+    </tr>`;
+  }).join('');
+}
+
+async function loadWdCounterparties(){
+  try{
+    const r = await fetch(`/api/wallet/counterparties?addr=${WD.address}`
+      + `&chain=${WD.chainId}&hours=${WD.hours}&limit=50`);
+    const d = await r.json();
+    if (!d.ok) return;
+    const rows = d.rows || [];
+    $('#wdCpEmpty').style.display = rows.length ? 'none' : 'block';
+    $('#wdCpTable tbody').innerHTML = rows.map(c => `
+      <tr>
+        <td class="mono tx-cp" title="${esc(c.address)}">
+          <a class="addr-link" href="/address/${esc(c.address)}" target="_blank" rel="noopener">${esc(shortAddr(c.address))}</a>
+        </td>
+        <td>${wdTag(c.type, c.label)}</td>
+        <td class="num ${c.inUsd ? 'wd-up' : ''}">${c.inUsd ? '$' + fmtUsd(c.inUsd) : '—'}</td>
+        <td class="num ${c.outUsd ? 'wd-down' : ''}">${c.outUsd ? '$' + fmtUsd(c.outUsd) : '—'}</td>
+        <td class="num">${c.count}</td>
+        <td class="time">${esc((c.firstAt || '').slice(5, 16))}</td>
+        <td class="time">${esc((c.lastAt || '').slice(5, 16))}</td>
+      </tr>`).join('');
+  }catch(e){ /* 静默 */ }
+}
+
+async function loadWdTransfers(reset){
+  if (reset) WD.trOffset = 0;
+  try{
+    const r = await fetch(`/api/wallet/transfers?addr=${WD.address}&chain=${WD.chainId}`
+      + `&hours=${WD.hours}&limit=${WD.trLimit}&offset=${WD.trOffset}`
+      + `&valued=${WD.onlyValued ? 1 : 0}`);
+    const d = await r.json();
+    if (!d.ok) return;
+    WD.trTotal = d.total || 0;
+    const rows = d.rows || [];
+    WD.trOffset += rows.length;
+    const html = rows.map(x => {
+      const isIn = x.direction === 'in';
+      return `<tr>
+        <td class="time">${esc((x.at || '').slice(5, 16))}</td>
+        <td class="${isIn ? 'wd-up' : 'wd-down'}">${isIn ? '转入' : '转出'}</td>
+        <td><b>${esc(x.symbol || '?')}</b></td>
+        <td class="num">${fmtAmt(x.amount)}</td>
+        <td class="num">${x.usd ? '$' + fmtUsd(x.usd) : '<span style="color:var(--dim)">未估值</span>'}</td>
+        <td class="mono tx-cp" title="${esc(x.counterparty)}">
+          <a class="addr-link" href="/address/${esc(x.counterparty)}" target="_blank" rel="noopener">${esc(shortAddr(x.counterparty))}</a>
+        </td>
+        <td>${wdTag(x.cpType)} <span class="hint">${esc(ACT_TXT[x.action] || '')}</span></td>
+      </tr>`;
+    }).join('');
+    const tb = $('#wdTrTable tbody');
+    if (reset) tb.innerHTML = html; else tb.insertAdjacentHTML('beforeend', html);
+    $('#wdTrHint').textContent = `共 ${WD.trTotal} 笔（窗口 ${WD.hours} 小时）`
+      + (WD.onlyValued ? ' · 只看有估值' : '');
+    $('#wdTrEmpty').style.display = WD.trTotal ? 'none' : 'block';
+    $('#btnWdMore').style.display = WD.trOffset < WD.trTotal ? '' : 'none';
+  }catch(e){ /* 静默 */ }
+}
+
+async function saveWdInterval(){
+  const sec = Number($('#wdInterval').value) || 300;
+  try{
+    const r = await fetch('/api/wallet/config', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({address: WD.address, chain: WD.chainId, intervalSec: sec}),
+    });
+    const d = await r.json();
+    if (!d.ok){ toast(d.msg || '保存失败'); return; }
+    toast(`扫描间隔已设为 ${Math.round(sec / 60)} 分钟`);
+    loadWdOverview();
+  }catch(e){ toast('保存失败：' + e.message); }
+}
+
+async function triggerWdScan(){
+  const btn = $('#btnWdScan');
+  btn.disabled = true;
+  try{
+    const r = await fetch('/api/wallet/scan', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({address: WD.address, chain: WD.chainId, full: true}),
+    });
+    const d = await r.json();
+    if (!d.ok){ toast(d.msg || '扫描未开始'); btn.disabled = false; return; }
+    $('#wdScanState').textContent = '正在扫描…';
+    startWdPoll();
+  }catch(e){ toast('扫描失败：' + e.message); btn.disabled = false; }
+}
+
+function startWdPoll(){
+  if (WD.polling) return;
+  WD.polling = true;
+  const tick = async () => {
+    let st = {};
+    try{
+      const r = await fetch('/api/wallet/scan/state');
+      st = (await r.json()).state || {};
+    }catch(e){ /* 静默 */ }
+    if (st.state === 'running'){
+      WD.pollTimer = setTimeout(tick, 3000);
+      return;
+    }
+    WD.polling = false;
+    $('#btnWdScan').disabled = false;
+    if (st.state === 'ok') $('#wdScanState').textContent = st.msg || '扫描完成';
+    else if (st.state === 'error') $('#wdScanState').textContent = '扫描失败：' + (st.msg || '');
+    loadWdOverview();
+    loadWdTransfers(true);
+    loadWdCounterparties();
+  };
+  WD.pollTimer = setTimeout(tick, 1500);
+}
+
+// 到点自动刷新页面数据（真正的链上扫描由服务端线程做，这里只负责把新数据拉下来）
+function scheduleWdRefresh(){
+  if (WD.refreshTimer) clearTimeout(WD.refreshTimer);
+  const sec = Math.max(60, Number((WD.cfg || {}).intervalSec) || 300);
+  WD.refreshTimer = setTimeout(() => { loadWdOverview(); loadWdTransfers(true); loadWdCounterparties(); },
+    sec * 1000);
+}
 </script>
 </body>
 </html>
