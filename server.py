@@ -153,6 +153,14 @@ def scan_wallet_async(address, chain_id, force_full=False):
     所以并发请求一律改成「排队等」，不再直接回 429 —— 用户点「立即扫描」时
     后台定时线程正占着锁的概率并不低，直接报错会让人以为按钮坏了。
     """
+    # 采集总开关：关着时连队列都不进，一个网络请求都不发
+    try:
+        import walletflow
+        if not walletflow.get_switch()["enabled"]:
+            return False, "采集总开关已关闭，先在「币圈监控」页打开再扫描"
+    except Exception:                # noqa: BLE001  读开关失败时按「开」处理，与 walletflow 一致
+        pass
+
     key = (address, int(chain_id))
     with WALLET_QLOCK:
         if key in WALLET_QUEUE:
@@ -176,6 +184,9 @@ def scan_wallet_async(address, chain_id, force_full=False):
                 "written": r.get("written") or 0, "note": r.get("note") or "",
                 "msg": f"抓 {r.get('fetched')} 条 / 入库 {r.get('written')} 条",
             })
+        except walletflow.ScanDisabled as e:
+            # 排队期间总开关被关掉：不算错误，如实说明就行
+            WALLET_STATE.update({"state": "off", "at": time.time(), "msg": str(e)})
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             WALLET_STATE.update({"state": "error", "at": time.time(), "msg": str(e)[:200]})
@@ -199,6 +210,14 @@ def _wallet_worker():
     import walletflow
     while True:
         try:
+            # 采集总开关：关着就一轮都不跑，连 list_due 也不查。
+            # 注意这一段不能提前 break —— 打开开关后要能自己恢复，不能要用户重启。
+            if not walletflow.get_switch()["enabled"]:
+                if WALLET_STATE.get("state") != "off":
+                    WALLET_STATE.update({"state": "off", "at": time.time(),
+                                         "msg": "采集总开关已关闭，后台不采集"})
+                time.sleep(WALLET_WORKER_TICK)
+                continue
             due = walletflow.list_due(limit=2)
             for c in due:
                 # 库里可能有「扩链时登记、后来又关掉」的地址（比如现在只开 BSC，
@@ -222,6 +241,8 @@ def _wallet_worker():
                                          "written": r.get("written") or 0,
                                          "note": r.get("note") or "",
                                          "msg": f"定时扫描：{r.get('fetched')} 条"})
+                except walletflow.ScanDisabled:
+                    pass               # 点「关」的那一刻正好在扫：安静收手，不算错
                 except Exception:  # noqa: BLE001
                     traceback.print_exc()
                 finally:
@@ -719,6 +740,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "state": dict(WALLET_STATE),
                         "busy": WALLET_LOCK.locked()})
             return
+        if p == "/api/wallet/switch":
+            self._switch_get()
+            return
         if p == "/api/health":
             self._json({
                 "ok": True,
@@ -798,7 +822,8 @@ class Handler(BaseHTTPRequestHandler):
             # 判据必须是「从没扫过」而不是「库里 0 条」—— 一个真的没有白名单币转账
             # 的地址永远存不进 0 条以上，用 stored==0 当条件会让页面每次轮询都重开一轮
             # 3 天全量扫描，公共节点被自己打满，页面还会一直卡在「正在首次采集」。
-            if not (cfg or {}).get("lastScanAt") and can_write and not busy:
+            sw = walletflow.get_switch()
+            if not (cfg or {}).get("lastScanAt") and can_write and not busy and sw["enabled"]:
                 scan_wallet_async(addr, cid, force_full=True)
             self._json({
                 "ok": True, "address": addr, "chainId": cid,
@@ -808,6 +833,7 @@ class Handler(BaseHTTPRequestHandler):
                 "byToken": walletflow.by_token(addr, cid, hours),
                 "coverage": cov, "canWrite": can_write,
                 "scanning": WALLET_LOCK.locked(), "scan": dict(WALLET_STATE),
+                "switch": sw,
                 "source": {"full": info["full"], "tokens": len(info["whitelist"]),
                            "firstDays": walletflow.FIRST_DAYS},
                 "chains": onchain.enabled_chains(),
@@ -883,6 +909,18 @@ class Handler(BaseHTTPRequestHandler):
             status, body = watch_api_error(e)
             self._json(body, status)
 
+    def _switch_get(self):
+        """采集总开关状态。带上 worker 概况，页面据此显示「已停 / 正在跑第几个」。"""
+        try:
+            import walletflow
+            sw = walletflow.get_switch()
+            self._json({"ok": True, "switch": sw, "state": dict(WALLET_STATE),
+                        "busy": WALLET_LOCK.locked(), "queued": len(WALLET_QUEUE),
+                        "canWrite": _can_write(self.client_address[0])})
+        except Exception as e:  # noqa: BLE001
+            status, body = watch_api_error(e)
+            self._json(body, status)
+
     def do_POST(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
@@ -918,6 +956,41 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg = set_stable_watch(raw in ("1", "true", "on"))
             self._json({"ok": ok, "msg": msg, "watch": STABLE_SCHED["watch"]})
             return
+        if u.path == "/api/wallet/switch":
+            if not self._can_write():
+                self._json({"ok": False, "msg": "改总开关只允许在运行服务的本机或同一局域网发起"}, 403)
+                return
+            body = self._body()
+            raw = body.get("enabled")
+            if isinstance(raw, bool):
+                want = raw
+            elif str(raw).lower() in ("1", "true", "on", "yes"):
+                want = True
+            elif str(raw).lower() in ("0", "false", "off", "no"):
+                want = False
+            else:
+                self._json({"ok": False, "msg": "enabled 参数只接受 true/false 或 0/1"}, 400)
+                return
+            try:
+                import walletflow
+                sw = walletflow.set_switch(want, by=f"{self.client_address[0]}")
+                if want:
+                    # 打开后立刻把状态从 off 翻过来，页面不用等下一轮 tick
+                    if WALLET_STATE.get("state") == "off":
+                        WALLET_STATE.update({"state": "idle", "at": time.time(),
+                                             "msg": "总开关已打开，等下一个到点地址"})
+                    msg = "已打开，后台按各地址间隔继续采集"
+                else:
+                    WALLET_STATE.update({"state": "off", "at": time.time(),
+                                         "msg": "采集总开关已关闭，后台不采集"})
+                    msg = ("已关闭，不再有新采集" +
+                           ("（正在跑的那一轮会跑完）" if WALLET_LOCK.locked() else ""))
+                self._json({"ok": True, "switch": sw, "msg": msg,
+                            "state": dict(WALLET_STATE)})
+            except Exception as e:  # noqa: BLE001
+                status, payload = watch_api_error(e)
+                self._json(payload, status)
+            return
         if u.path == "/api/wallet/scan":
             if not self._can_write():
                 self._json({"ok": False, "msg": "扫描只允许在运行服务的本机或同一局域网发起"}, 403)
@@ -927,6 +1000,16 @@ class Handler(BaseHTTPRequestHandler):
             if not got:
                 return
             addr, chain_id = got
+            # 总开关关着时给 409（冲突）而不是 429（限速）—— 429 会让人以为是节点限流，
+            # 去重试反而更糟
+            try:
+                import walletflow
+                if not walletflow.get_switch()["enabled"]:
+                    self._json({"ok": False, "switch": walletflow.get_switch(),
+                                "msg": "采集总开关已关闭，先在「币圈监控」页打开再扫描"}, 409)
+                    return
+            except Exception:      # noqa: BLE001  读开关失败就按「开」继续，与别处一致
+                pass
             ok, msg = scan_wallet_async(addr, chain_id, force_full=bool(body.get("full")))
             self._json({"ok": ok, "msg": msg, "state": dict(WALLET_STATE)}, 202 if ok else 429)
             return

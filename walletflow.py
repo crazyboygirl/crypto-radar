@@ -2,11 +2,13 @@
 # -*- coding: utf-8 -*-
 """地址资金流的存储与聚合层（MySQL `crypto_radar`）。
 
-两张表：
+三张表：
 - `wallet_transfer`     每笔转账一行。唯一键 (chain_id, address, tx_hash, log_index, token_addr)
                         —— 同一笔转账可能同时命中多个被监控地址（A→B 时 A 和 B 都在监控），
                         所以 address 必须进唯一键，否则两个地址只有一个能落库。
 - `wallet_watch_config` 每个「地址 × 链」的扫描配置：间隔、游标、上次状态。
+- `wallet_switch`       采集总开关（单行）。关掉等于「全部地址都不采集」：不只是停后台
+                        轮转，「立即扫描」和首次打开自动抓一轮也一起拦掉。
 
 ## 关键取舍
 
@@ -25,6 +27,7 @@ from watchlist import WatchError, _connect   # 复用连接与错误类型，保
 
 TABLE = "wallet_transfer"
 TABLE_CFG = "wallet_watch_config"
+TABLE_SWITCH = "wallet_switch"
 
 MIN_INTERVAL = 60            # 最短 1 分钟，防止把公共 RPC 打爆
 MAX_INTERVAL = 86400         # 最长 1 天
@@ -77,6 +80,20 @@ CREATE TABLE IF NOT EXISTS {TABLE_CFG} (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='地址扫描配置'
 """
 
+_DDL_SWITCH = f"""
+CREATE TABLE IF NOT EXISTS {TABLE_SWITCH} (
+  id         TINYINT      NOT NULL DEFAULT 1  COMMENT '固定 1，单行表',
+  enabled    TINYINT      NOT NULL DEFAULT 1  COMMENT '1=允许采集 0=全部停下',
+  updated_by VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '谁改的（本机/局域网/脚本）',
+  updated_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='采集总开关'
+"""
+
+
+class ScanDisabled(Exception):
+    """采集总开关关闭时抛出。服务端据此回「开关关着」而不是当成报错。"""
+
 
 def ensure_schema():
     """建表（幂等）。首次访问新地址时顺带建，不需要手工跑 SQL。"""
@@ -85,8 +102,74 @@ def ensure_schema():
         with con.cursor() as cur:
             cur.execute(_DDL)
             cur.execute(_DDL_CFG)
+            cur.execute(_DDL_SWITCH)
+            cur.execute(f"INSERT IGNORE INTO {TABLE_SWITCH} (id, enabled) VALUES (1, 1)")
     finally:
         con.close()
+
+
+# ---------------------------------------------------------------- 采集总开关
+
+_switch_ready = False
+
+
+def _ensure_switch():
+    """只建一次表。总开关要被 worker 每几秒读一次，不能每次读都跑一遍 DDL。"""
+    global _switch_ready
+    if _switch_ready:
+        return
+    con = _connect()
+    try:
+        with con.cursor() as cur:
+            cur.execute(_DDL_SWITCH)
+            cur.execute(f"INSERT IGNORE INTO {TABLE_SWITCH} (id, enabled) VALUES (1, 1)")
+    finally:
+        con.close()
+    _switch_ready = True
+
+
+def get_switch():
+    """读总开关。返回 {enabled, updatedAt, updatedBy}；读不到一律当「开」处理。
+
+    为什么失败时当「开」：读失败通常是 MySQL 抖一下，此时按「关」会让采集悄悄停掉
+    而页面上还显示开着 —— 那比多抓几笔糟得多。
+    """
+    try:
+        _ensure_switch()
+        con = _connect()
+        try:
+            with con.cursor() as cur:
+                cur.execute(f"SELECT enabled, updated_by, updated_at FROM {TABLE_SWITCH} WHERE id=1")
+                r = cur.fetchone()
+        finally:
+            con.close()
+        if not r:
+            return {"enabled": True, "updatedAt": "", "updatedBy": ""}
+        return {"enabled": bool(r["enabled"]),
+                "updatedAt": r["updated_at"].strftime("%Y-%m-%d %H:%M:%S") if r["updated_at"] else "",
+                "updatedBy": r["updated_by"] or ""}
+    except Exception:                    # noqa: BLE001
+        return {"enabled": True, "updatedAt": "", "updatedBy": ""}
+
+
+def set_switch(enabled, by=""):
+    """写总开关。返回写后的状态。"""
+    global _switch_ready
+    _ensure_switch()
+    con = _connect()
+    try:
+        with con.cursor() as cur:
+            cur.execute(f"INSERT INTO {TABLE_SWITCH} (id, enabled, updated_by) VALUES (1, %s, %s) "
+                        "ON DUPLICATE KEY UPDATE enabled=VALUES(enabled), updated_by=VALUES(updated_by)",
+                        (1 if enabled else 0, str(by)[:64]))
+            cur.execute(f"SELECT enabled, updated_by, updated_at FROM {TABLE_SWITCH} WHERE id=1")
+            r = cur.fetchone()
+    finally:
+        con.close()
+    _switch_ready = True
+    return {"enabled": bool(r["enabled"]),
+            "updatedAt": r["updated_at"].strftime("%Y-%m-%d %H:%M:%S") if r["updated_at"] else "",
+            "updatedBy": r["updated_by"] or ""}
 
 
 # ---------------------------------------------------------------- 入库
@@ -400,16 +483,21 @@ def list_due(limit=3):
 
 # ---------------------------------------------------------------- 扫描编排
 
-def scan(address, chain_id, force_full=False, pages=None, days=None):
+def scan(address, chain_id, force_full=False, pages=None, days=None, ignore_switch=False):
     """扫一次：抓 → 估值/分类 → 入库 → 推进游标。
 
     force_full=True 会忽略游标重新抓最近一段（用户点「立即刷新」或数据源失败的兜底）。
     首次（游标为 0）默认只回看 `FIRST_DAYS` 天 —— 用户明确要求「第一次只查最近 3 天」，
     再往前翻意义不大：越老的价格越难估准，而且公共 RPC 的块范围上限也撑不住。
+
+    总开关关着时直接抛 `ScanDisabled`，一个请求都不发。`ignore_switch=True` 只给
+    排查问题用（比如怀疑开关读错了），页面上没有这个入口。
     """
     import onchain                                          # 延迟导入，避免 DB 层依赖网络层
 
     ensure_schema()
+    if not ignore_switch and not get_switch()["enabled"]:
+        raise ScanDisabled("采集总开关已关闭，这次不抓链上数据")
     cfg = ensure_config(address, chain_id) or {}
     since = 0 if force_full else int(cfg.get("lastBlock") or 0)
     pg = pages or int(cfg.get("pages") or 3)

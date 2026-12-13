@@ -281,7 +281,9 @@ Sorsa 成功时**只用 X、不混源**（阈值是按单一语料标的，混�
 | GET | `/api/wallet/config?addr=&chain=` | 该地址的扫描配置；返回 `minInterval` / `maxInterval` |
 | POST | `/api/wallet/config` | 存配置 `{address, chain, intervalSec}`，间隔夹在 60~86400 秒 |
 | GET | `/api/wallet/scan/state` | 扫描进度（`state` / `msg` / `fetched` / `written` / `note` / `busy`），页面轮询用 |
-| POST | `/api/wallet/scan` | 触发一次扫描，`{address, chain, full?:true}`；**抢不到锁时排队而不是报错** |
+| POST | `/api/wallet/scan` | 触发一次扫描，`{address, chain, full?:true}`；**抢不到锁时排队而不是报错**；409=采集总开关关着 |
+| GET | `/api/wallet/switch` | 采集总开关 + worker 概况（`switch` / `state` / `busy` / `queued` / `canWrite`） |
+| POST | `/api/wallet/switch` | 拨总开关 `{enabled: true|false}`；关掉后所有地址都不采集（后台不轮转、首次打开不抓、立即扫描返回 409） |
 
 `config.DB` 支持环境变量 `RADAR_DB` 覆盖，方便拿临时库做回归：
 
@@ -294,6 +296,10 @@ RADAR_DB=/tmp/test.db python3 radar.py collect
 ## 币圈监控（MySQL 地址表）
 
 左侧导航【币圈监控】的落地页，数据存本机 MySQL 的 `crypto_radar.monitor_addresses`。
+
+页头右上角有一个**采集总开关**（绿色滑块），管的是「所有地址的链上资金流采集」，
+不是这张地址表本身 —— 关掉后不采集、但表里的地址照旧保留。细节见
+[采集总开关](#采集总开关一个开关停掉所有地址)。
 
 表结构（每个字段都写了数据库备注，`SHOW FULL COLUMNS FROM monitor_addresses` 可核对）：
 
@@ -478,7 +484,7 @@ ratio = buy_usd / (buy_usd + sell_usd)
 对手方类型来自 `_contract_flags()` 查 `eth_getCode`（有代码=合约，没代码=钱包）+ 内置 CEX/DEX 地址库；
 没收录的交易所会显示成「钱包」，这是启发式结论，页脚写明了别当权威归属。
 
-### 两张表
+### 三张表
 
 ```sql
 wallet_transfer        -- 唯一键 (chain_id, address, tx_hash, log_index, token_addr)
@@ -489,6 +495,9 @@ wallet_transfer        -- 唯一键 (chain_id, address, tx_hash, log_index, toke
 wallet_watch_config    -- 主键 (address, chain_id)
   interval_sec(默认300, 夹在 60~86400), enabled, pages,
   last_block(增量游标), last_scan_at, last_status
+
+wallet_switch          -- 单行(id=1)：采集总开关
+  enabled(1/0), updated_by, updated_at
 ```
 
 - 入库用 `INSERT … ON DUPLICATE KEY UPDATE`，重复扫同一笔不会翻倍。
@@ -509,6 +518,30 @@ wallet_watch_config    -- 主键 (address, chain_id)
   定时线程抢不到锁就下一轮再说；**用户点「立即扫描」抢不到锁时是排队，不是报错**
   （`WALLET_QUEUE` 去重，同一地址在跑时不重复排队，最多等 240 秒）。
 - 未启用链上的地址（比如扩链实验留下的 Base 地址）会被自动 `enabled=0`，不再每轮白跑。
+
+### 采集总开关（一个开关停掉所有地址）
+
+「币圈监控」页标题右边那个绿色滑块，是所有监控地址共用的**总开关**，状态存
+`wallet_switch` 表（单行），重启服务仍然有效。
+
+关掉之后**真正一个链上请求都不发**，四个入口一起拦：
+
+| 入口 | 关掉后 |
+|---|---|
+| 后台轮转线程 `_wallet_worker` | 每 5 秒只看开关，连 `list_due()` 都不查，直接 `state=off` 睡觉 |
+| `walletflow.scan()` 本身 | 抛 `ScanDisabled`（扫描的唯一入口，挡住它等于挡住所有路径） |
+| 「立即扫描」按钮 → `POST /api/wallet/scan` | **409**（冲突）而不是 429（限速）—— 429 会让人以为节点限流，去重试反而更糟 |
+| 首次打开详情页的自动抓一轮 | 跳过（判据里加了 `and sw["enabled"]`） |
+
+几个刻意的选择：
+
+- **关掉不清数据**。已经入库的流水、判定卡照常显示，只是不再更新。页面顶部会挂
+  「采集总开关已关闭」的红色胶囊，「立即扫描」变灰。
+- **正在跑的那一轮不掐断**。`kill` 一个发了一半 RPC 请求的线程只会留下半截游标，
+  比多跑一轮更麻烦。提示语会如实写「（正在跑的那一轮会跑完）」。
+- **读开关失败按「开」处理**。MySQL 抖一下就把采集悄悄停掉、而页面还显示开着，
+  比多抓几笔糟得多；反过来「以为开着其实没抓」至少能从 `last_scan_at` 看出来。
+- **打开立刻恢复**，不需要重启服务（worker 每 tick 重新读，`state` 从 `off` 翻回 `idle`）。
 
 ### 实测性能
 

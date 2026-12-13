@@ -62,6 +62,25 @@ body{
 .page-actions{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 .page-actions .upd{font-size:12px;color:var(--muted)}
 
+/* 采集总开关：所有地址共用一把，关掉等于整站不采集 */
+.gsw{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none;
+  font-size:12.5px;color:var(--muted);transition:.15s}
+.gsw input{position:absolute;opacity:0;width:0;height:0}     /* 原生 checkbox 藏起来，只留自绘滑块 */
+.gsw-knob{position:relative;width:38px;height:22px;border-radius:999px;flex:none;
+  background:#d5dae2;border:1px solid var(--line);transition:background .16s,border-color .16s}
+.gsw-knob::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;
+  border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(16,24,40,.28);
+  transition:transform .16s}
+.gsw input:checked+.gsw-knob{background:var(--good);border-color:var(--good)}
+.gsw input:checked+.gsw-knob::after{transform:translateX(16px)}
+.gsw input:focus-visible+.gsw-knob{outline:2px solid #1a6fd4;outline-offset:2px}
+.gsw.off{color:var(--bad)}
+.gsw.off .gsw-label{font-weight:600}
+.gsw.busy{opacity:.55;pointer-events:none}
+.gsw input:disabled+.gsw-knob{opacity:.5}
+.wd-off{font-size:11.5px;color:var(--bad);border:1px solid currentColor;border-radius:999px;
+  padding:1px 8px;display:none}
+
 button{
   background:var(--card2);border:1px solid var(--line);color:var(--text);
   padding:7px 14px;border-radius:8px;font-size:12px;cursor:pointer;
@@ -667,6 +686,12 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
         <div class="page-sub">监控地址表 · <span id="watchDb">MySQL · crypto_radar.monitor_addresses</span></div>
       </div>
       <div class="page-actions">
+        <label class="gsw" id="walletSwitchWrap"
+               title="采集总开关：所有监控地址共用一把">
+          <input type="checkbox" id="walletSwitch" checked>
+          <span class="gsw-knob"></span>
+          <span class="gsw-label" id="walletSwitchText">采集开</span>
+        </label>
         <span class="upd" id="watchUpdated">—</span>
         <button id="btnWatchRefresh">刷新</button>
       </div>
@@ -817,6 +842,7 @@ footer{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.8;border-
           </select>
         </label>
         <button id="btnWdScan">立即扫描</button>
+        <span class="wd-off" id="wdSwitchOff">采集总开关已关闭</span>
         <span class="upd" id="wdScanState"></span>
       </div>
       <div class="wd-cover" id="wdCover"></div>
@@ -1244,7 +1270,7 @@ function setActiveView(name){
   const el = $(VIEW_SEL[name] || '#view-radar');
   if (el) el.classList.add('active');
   // 各页数据按需加载，不拖累雷达页首屏
-  if (name === 'monitor') loadWatch();
+  if (name === 'monitor'){ loadWatch(); loadWalletSwitch(); }
   if (name === 'alpha'){ loadAlpha(); syncAlphaSticky(); }
   if (name === 'addr') initAddrPage();
 }
@@ -1488,6 +1514,73 @@ function confirmBox({title, body, okText = '确认', danger = false}){
   });
 }
 
+/* ---------- 采集总开关 ----------
+   所有监控地址共用一把。关掉之后：后台线程不轮转、首次打开不自动抓、
+   「立即扫描」直接拒绝，一个链上请求都不发。状态存库，重启服务仍然有效。 */
+let WALLET_SW = {enabled: true, updatedAt: '', updatedBy: ''};
+let walSwitchBusy = false;
+
+function applyWalletSwitch(sw){
+  WALLET_SW = Object.assign({enabled: true, updatedAt: '', updatedBy: ''}, sw || {});
+  const on = !!WALLET_SW.enabled;
+  const box = $('#walletSwitch');
+  if (box){
+    box.checked = on;
+    box.disabled = (typeof WATCH_WRITE !== 'undefined') && !WATCH_WRITE;  // 只读访问别让人点
+  }
+  const wrap = $('#walletSwitchWrap');
+  if (wrap){
+    wrap.classList.toggle('off', !on);
+    wrap.classList.toggle('busy', walSwitchBusy);
+    wrap.title = on
+      ? '所有地址正在按各自间隔采集链上数据；点一下可以全部停下'
+      : '已全部停止采集：后台不轮转、首次打开不抓、「立即扫描」也不发请求'
+        + (WALLET_SW.updatedAt ? `（关闭于 ${WALLET_SW.updatedAt}）` : '');
+  }
+  const txt = $('#walletSwitchText');
+  if (txt) txt.textContent = on ? '采集开' : '采集停';
+  // 地址详情页顶部同步：开关关着时按钮变灰并挂个说明，不要点了没反应
+  const off = $('#wdSwitchOff');
+  // 注意不能写 display='' —— 那会把 inline 样式清掉，回落到 CSS 里的 display:none
+  if (off) off.style.display = on ? 'none' : 'inline-block';
+  const scanBtn = $('#btnWdScan');
+  // 扫描进行中（WD.polling）时也别把按钮放回来，免得连点反复排队
+  if (scanBtn && typeof WD !== 'undefined') scanBtn.disabled = !on || !!WD.polling;
+}
+
+async function loadWalletSwitch(){
+  try{
+    const r = await fetch('/api/wallet/switch', {cache: 'no-store'});
+    const d = await r.json();
+    if (d.ok) applyWalletSwitch(d.switch);
+  }catch(e){ /* 读不到就当开着，别让开关状态挡住别的面板 */ }
+}
+
+async function saveWalletSwitch(on){
+  if (walSwitchBusy) return;
+  walSwitchBusy = true;
+  // 只挂 busy 样式，绝对不要在这里调 applyWalletSwitch(WALLET_SW) ——
+  // WALLET_SW 还是旧值，会把用户刚点开的 checkbox 又掰回去，看起来像点了没反应
+  const wrap = $('#walletSwitchWrap');
+  if (wrap) wrap.classList.add('busy');
+  try{
+    const r = await fetch('/api/wallet/switch', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({enabled: !!on})
+    });
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.msg || ('HTTP ' + r.status));
+    walSwitchBusy = false;
+    applyWalletSwitch(d.switch);
+    toast(d.msg || (on ? '采集已打开' : '采集已停止'));
+    if (typeof WD !== 'undefined' && WD.address) loadWdOverview();   // 地址页状态跟着变
+  }catch(e){
+    walSwitchBusy = false;
+    applyWalletSwitch(WALLET_SW);        // 回到改之前的样子
+    toast('改失败：' + e.message);
+  }
+}
+
 async function loadWatch(){
   if (watchLoading){ watchPending = true; return; }   // 上一发没回来，等它回来再补
   watchLoading = true;
@@ -1729,7 +1822,9 @@ async function removeRow(id){
 $('#btnWatchAdd').onclick = addRow;
 $('#btnWatchSave').onclick = saveEdit;
 $('#btnWatchCancel').onclick = () => cancelEdit(false);
-$('#btnWatchRefresh').onclick = () => { wHint(''); loadWatch(); };
+$('#btnWatchRefresh').onclick = () => { wHint(''); loadWalletSwitch(); loadWatch(); };
+// 采集总开关：点一下就改，不用二次确认 —— 关掉不丢数据，随时能再打开
+$('#walletSwitch').addEventListener('change', e => saveWalletSwitch(e.target.checked));
 ['#wAddress', '#wRemark', '#wTag'].forEach(sel => {
   $(sel).addEventListener('keydown', e => {
     if (e.key === 'Enter'){ e.preventDefault(); addRow(); }
@@ -2224,6 +2319,7 @@ async function loadWdOverview(first){
       return;
     }
     WD.cfg = d.config || {};
+    applyWalletSwitch(d.switch);          // 总开关状态一并在 overview 里下发
     renderWdHead(d);
     renderWdVerdict(d.verdict);
     renderWdStats(d);
@@ -2232,7 +2328,10 @@ async function loadWdOverview(first){
     // 用 stored==0 判断会让提示永远停在「正在首次采集」，用户以为卡死了。
     const scanned = !!(WD.cfg && WD.cfg.lastScanAt);
     const empty = !(d.coverage && d.coverage.stored);
-    if (d.scanning || (empty && !scanned)){
+    if (!WALLET_SW.enabled){
+      // 开关关着时「空表」是正常的，不能写成「正在首次采集」让人干等
+      if (!d.scanning) $('#wdScanState').textContent = empty ? '采集已暂停，打开总开关后才会抓' : '';
+    } else if (d.scanning || (empty && !scanned)){
       $('#wdScanState').textContent = '正在首次采集…（首次要回看 3 天，约 10–50 秒）';
       startWdPoll();
     } else if (!d.scanning){
@@ -2420,6 +2519,7 @@ async function saveWdInterval(){
 }
 
 async function triggerWdScan(){
+  if (!WALLET_SW.enabled){ toast('采集总开关已关闭，先去「币圈监控」页打开'); return; }
   const btn = $('#btnWdScan');
   btn.disabled = true;
   try{
@@ -2448,8 +2548,9 @@ function startWdPoll(){
       return;
     }
     WD.polling = false;
-    $('#btnWdScan').disabled = false;
-    if (st.state === 'ok') $('#wdScanState').textContent = st.msg || '扫描完成';
+    $('#btnWdScan').disabled = !WALLET_SW.enabled;
+    if (st.state === 'off') $('#wdScanState').textContent = st.msg || '采集总开关已关闭';
+    else if (st.state === 'ok') $('#wdScanState').textContent = st.msg || '扫描完成';
     else if (st.state === 'error') $('#wdScanState').textContent = '扫描失败：' + (st.msg || '');
     loadWdOverview();
     loadWdTransfers(true);
