@@ -946,11 +946,15 @@ def classify_counterparties(chain_id, self_addr, counterparts):
     return out
 
 
-def addr_kind(chain_id, addr):
-    """地址**自己**是什么：cex / dex / contract / wallet。
+def addr_kind(chain_id, addr, allow_rpc=True):
+    """地址**自己**是什么：cex / dex / contract / wallet / unknown。
 
     用途是给判定加一句免责：交易所热钱包的进出是客户资金、DEX 路由的双向流水是撮合，
     这两类地址算出来的「买入压力比」跟单一主体的持仓选择没关系，页面必须说清楚。
+
+    `allow_rpc=False` 时一个链上请求都不发：内置地址库和内存缓存命中就照常返回，
+    否则回 `unknown`。采集总开关关掉时走这条路 —— 「完全不采集」不能留这种
+    「只是查一下地址类型」的口子，那也是真金白银的 RPC 请求。
     """
     a = normalize_addr(addr)
     if a in CEX_ADDRESSES:
@@ -958,8 +962,11 @@ def addr_kind(chain_id, addr):
     if a in DEX_ADDRESSES:
         return {"kind": "dex", "label": DEX_ADDRESSES[a]}
     key = (int(chain_id), a)
-    if key not in _CODE_CACHE:
-        _contract_flags(int(chain_id), [a])
+    if key in _CODE_CACHE:
+        return {"kind": "contract" if _CODE_CACHE[key] else "wallet", "label": ""}
+    if not allow_rpc:
+        return {"kind": "unknown", "label": "采集已暂停，未识别地址类型"}
+    _contract_flags(int(chain_id), [a])
     return {"kind": "contract" if _CODE_CACHE.get(key) else "wallet", "label": ""}
 
 
